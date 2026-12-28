@@ -14,7 +14,16 @@ interface SparkParticle {
   maxLife: number;
 }
 
+interface ShockRing {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  maxScale: number;
+}
+
 const MAX_PARTICLES = 96;
+const MAX_RINGS = 6;
 
 /** Detect software WebGL rasterizers strictly from GPU renderer string. */
 function detectSoftwareWebGL(): boolean {
@@ -52,18 +61,22 @@ export class PersiaScene {
   private readonly reachCage: THREE.LineSegments;
   public showGizmos = false;
 
-  // Pooled spark & dust burst particles
+  // Pooled spark & dust burst particles + expanding 3D impact shockwave rings
   private readonly particles: SparkParticle[] = [];
   private readonly sparkGeo: THREE.BufferGeometry;
   private readonly sparkPositions: Float32Array;
   private readonly sparkColors: Float32Array;
   private readonly sparkPoints: THREE.Points;
+  private readonly shockRings: ShockRing[] = [];
+  private readonly shockRingGeo: THREE.RingGeometry;
 
   // Camera & juice state
   private frameId = 0;
   private lastFrameMs = performance.now();
   private hitstopTimer = 0;
   private shakeAmount = 0;
+  private fovPunch = 0;
+  private readonly baseFov = 48;
   private readonly camTargetPos = new THREE.Vector3(0, 3.2, 8.2);
   private readonly camLookAt = new THREE.Vector3(0, 1.35, 0);
   private readonly _curLookAt = new THREE.Vector3(0, 1.35, 0);
@@ -213,26 +226,64 @@ export class PersiaScene {
     this.sparkPoints.frustumCulled = false;
     this.scene.add(this.sparkPoints);
 
+    // Pre-allocated expanding additive 3D shockwave ring pool
+    this.shockRingGeo = new THREE.RingGeometry(0.18, 0.27, 32);
+    for (let i = 0; i < MAX_RINGS; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xffd078,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const mesh = new THREE.Mesh(this.shockRingGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.shockRings.push({ mesh, mat, life: 0, maxLife: 0.28, maxScale: 3.5 });
+    }
+
     // Wire combat audio & juice callbacks
     this.engine.callbacks = {
-      onHitImpact: (pt, isHeavy) => {
+      onHitImpact: (pt, isHeavy, isPlayerAttack) => {
         this.audio.playHit(isHeavy);
-        this.spawnBurst(pt, isHeavy ? 20 : 12, isHeavy ? 0xffa64a : 0xe34b32);
+        // Layered V2 impact VFX: hot core sparks + bright metallic flecks + shockwave ring
+        const core = isPlayerAttack ? 0xffbd62 : 0xd94a38;
+        this.spawnBurst(pt, isHeavy ? 28 : 13, core);
+        this.spawnBurst(pt, isHeavy ? 14 : 6, isHeavy ? 0xfff0bd : 0xf6d8a0);
+        if (isHeavy) {
+          this.spawnShockRing(pt, isPlayerAttack ? 0xffcc70 : 0xe85a40, 4.2, 0.3);
+          this.fovPunch = Math.max(this.fovPunch, 2.2);
+        } else {
+          this.spawnShockRing(pt, core, 2.0, 0.18);
+        }
       },
       onClash: (pt, isPerfect) => {
         this.audio.playClash(isPerfect);
-        this.spawnBurst(pt, isPerfect ? 30 : 16, isPerfect ? 0x6ad0ff : 0xffe492);
+        // Perfect parries burst cool electric-cyan flash; steel clashes emit warm bronze sparks
+        this.spawnBurst(pt, isPerfect ? 34 : 18, isPerfect ? 0x78d8ff : 0xffd078);
+        if (isPerfect) {
+          this.spawnBurst(pt, 14, 0xe9f8ff);
+          this.spawnShockRing(pt, 0x72d8ff, 5.2, 0.34);
+          this.fovPunch = Math.max(this.fovPunch, 3.0);
+        } else {
+          this.spawnShockRing(pt, 0xffd98a, 2.6, 0.2);
+        }
       },
       onWallImpact: (pt) => {
         this.audio.playWallClang();
-        this.spawnBurst(pt, 10, 0xd8c296);
+        this.spawnBurst(pt, 12, 0xd8c296);
+        this.spawnShockRing(pt, 0xd8c296, 1.9, 0.2);
       },
       onSwing: (vel, isHeavy) => {
         this.audio.playSwing(vel, isHeavy);
       },
-      onGuardBreak: () => {
+      onGuardBreak: (isEnemy) => {
         this.audio.playGuardBreak();
-        this.spawnBurst(this.engine.enemyVis.position.clone().setY(1.3), 24, 0x5ab2df);
+        const pt = (isEnemy ? this.engine.enemyVis.position : this.engine.playerVis.position).clone().setY(1.3);
+        this.spawnBurst(pt, 26, isEnemy ? 0x5ab2df : 0xe0553e);
+        this.spawnShockRing(pt, isEnemy ? 0x62cbff : 0xe85540, 5.6, 0.38);
+        this.fovPunch = Math.max(this.fovPunch, 3.4);
       },
       onFootstep: () => {
         this.audio.playFootstep();
@@ -332,6 +383,38 @@ export class PersiaScene {
       }
     }
     (this.sparkGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+
+    // Update expanding camera-facing impact shockwave rings
+    for (let i = 0; i < MAX_RINGS; i++) {
+      const r = this.shockRings[i];
+      if (r.life > 0) {
+        r.life -= dt;
+        const t = Math.max(0, 1 - r.life / r.maxLife);
+        const eased = 1 - Math.pow(1 - t, 3);
+        const sc = 0.5 + eased * r.maxScale;
+        r.mesh.scale.set(sc, sc, 1);
+        r.mat.opacity = Math.max(0, (1 - t) * 0.78);
+        r.mesh.quaternion.copy(this.camera.quaternion);
+        if (r.life <= 0) r.mesh.visible = false;
+      }
+    }
+  }
+
+  private spawnShockRing(pt: THREE.Vector3, colorHex: number, maxScale: number, duration: number): void {
+    for (let i = 0; i < MAX_RINGS; i++) {
+      const r = this.shockRings[i];
+      if (r.life > 0) continue;
+      r.mesh.position.copy(pt);
+      r.mesh.scale.set(0.5, 0.5, 1);
+      r.mesh.quaternion.copy(this.camera.quaternion);
+      r.mat.color.setHex(colorHex);
+      r.mat.opacity = 0.8;
+      r.maxScale = maxScale;
+      r.maxLife = duration;
+      r.life = duration;
+      r.mesh.visible = true;
+      return;
+    }
   }
 
   private updateCamera(dt: number): void {
@@ -374,6 +457,20 @@ export class PersiaScene {
     } else {
       this.shakeAmount = 0;
     }
+    // Micro-FOV punch on heavy strikes, guard breaks, and perfect parries
+    if (this.fovPunch > 0.02) {
+      this.fovPunch *= Math.exp(-10 * dt);
+      const desiredFov = this.baseFov - this.fovPunch;
+      if (Math.abs(this.camera.fov - desiredFov) > 0.02) {
+        this.camera.fov = desiredFov;
+        this.camera.updateProjectionMatrix();
+      }
+    } else if (Math.abs(this.camera.fov - this.baseFov) > 0.02) {
+      this.fovPunch = 0;
+      this.camera.fov = this.baseFov;
+      this.camera.updateProjectionMatrix();
+    }
+
     this.camera.lookAt(this._curLookAt);
   }
 
@@ -410,6 +507,15 @@ export class PersiaScene {
       null,
       ev.phase,
       simDt,
+      {
+        attackGesture: this.engine.attackExecutor.activeAttack?.gesture,
+        attackPhase: this.engine.attackExecutor.phase,
+        attackProgress: this.engine.attackExecutor.progress,
+        staggerTimer: pv.staggerTimer,
+        hitReactDirection: pv.hitReactDirection,
+        hitImpactLevel: pv.hitImpactLevel,
+        blockRecoilTimer: pv.blockRecoilTimer,
+      },
     );
 
     this.enemyRig.sync(
@@ -427,6 +533,14 @@ export class PersiaScene {
       ev.attackDir,
       ev.phase,
       simDt,
+      {
+        attackDir: ev.attackDir,
+        attackPhase: ev.phase,
+        attackProgress: ev.phaseProgress,
+        staggerTimer: ev.staggerTimer,
+        hitReactDirection: ev.hitReactDirection,
+        hitImpactLevel: ev.hitImpactLevel,
+      },
     );
 
     // Sync optional 3D IK target gizmos in player's local frame
@@ -513,6 +627,8 @@ export class PersiaScene {
     this.arena.dispose();
     this.textures.dispose();
     this.sparkGeo.dispose();
+    this.shockRingGeo.dispose();
+    for (const r of this.shockRings) r.mat.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

@@ -40,6 +40,8 @@ export interface EnemyVisualState {
   phase: AttackPhase;
   phaseProgress: number;
   staggerTimer: number;
+  hitReactDirection: number;
+  hitImpactLevel: 0 | 1 | 2 | 3;
   hitFlash: number;
   swordController: SwordMovementController;
   moveSpeed: number;
@@ -61,6 +63,9 @@ export interface PlayerVisualState {
   trailIntensity: number;
   isSwinging: boolean;
   staggerTimer: number;
+  hitReactDirection: number;
+  hitImpactLevel: 0 | 1 | 2 | 3;
+  blockRecoilTimer: number;
 }
 
 const ENEMY_ATTACK_PATTERNS: Array<{
@@ -168,6 +173,9 @@ export class CombatEngine {
       trailIntensity: 0,
       isSwinging: false,
       staggerTimer: 0,
+      hitReactDirection: 0,
+      hitImpactLevel: 0,
+      blockRecoilTimer: 0,
     };
 
     this.enemyVis = {
@@ -177,6 +185,8 @@ export class CombatEngine {
       phase: AttackPhase.IDLE,
       phaseProgress: 0,
       staggerTimer: 0,
+      hitReactDirection: 0,
+      hitImpactLevel: 0,
       hitFlash: 0,
       swordController: this.enemySword,
       moveSpeed: 0,
@@ -233,11 +243,16 @@ export class CombatEngine {
     this.playerVis.hitFlash = 0;
     this.playerVis.guardFlash = 0;
     this.playerVis.staggerTimer = 0;
+    this.playerVis.hitReactDirection = 0;
+    this.playerVis.hitImpactLevel = 0;
+    this.playerVis.blockRecoilTimer = 0;
 
     this.enemyVis.position.set(0, 0, -2.55);
     this.enemyVis.yaw = 0;
     this.enemyVis.hitFlash = 0;
     this.enemyVis.staggerTimer = 0;
+    this.enemyVis.hitReactDirection = 0;
+    this.enemyVis.hitImpactLevel = 0;
     this.enemyVis.phase = AttackPhase.IDLE;
     this.enemyVis.phaseProgress = 0;
     this.enemyVis.isSwinging = false;
@@ -338,8 +353,17 @@ export class CombatEngine {
     }
 
     // Timers
-    if (this.playerVis.staggerTimer > 0) this.playerVis.staggerTimer = Math.max(0, this.playerVis.staggerTimer - dt);
-    if (this.enemyVis.staggerTimer > 0) this.enemyVis.staggerTimer = Math.max(0, this.enemyVis.staggerTimer - dt);
+    if (this.playerVis.staggerTimer > 0) {
+      this.playerVis.staggerTimer = Math.max(0, this.playerVis.staggerTimer - dt);
+      if (this.playerVis.staggerTimer === 0) this.playerVis.hitImpactLevel = 0;
+    }
+    if (this.playerVis.blockRecoilTimer > 0) {
+      this.playerVis.blockRecoilTimer = Math.max(0, this.playerVis.blockRecoilTimer - dt);
+    }
+    if (this.enemyVis.staggerTimer > 0) {
+      this.enemyVis.staggerTimer = Math.max(0, this.enemyVis.staggerTimer - dt);
+      if (this.enemyVis.staggerTimer === 0) this.enemyVis.hitImpactLevel = 0;
+    }
     if (this.enemyRiposteTimer > 0) this.enemyRiposteTimer = Math.max(0, this.enemyRiposteTimer - dt);
 
     // Passive stamina & posture regeneration
@@ -416,7 +440,7 @@ export class CombatEngine {
     const rightX = -Math.cos(this.playerVis.yaw);
     const rightZ = Math.sin(this.playerVis.yaw);
 
-    const moveMult = this.playerVis.staggerTimer > 0 ? 0.25 : input.ltHeld ? 0.62 : 1.0;
+    const moveMult = this.playerVis.staggerTimer > 0 ? 0.06 : input.ltHeld ? 0.62 : 1.0;
     const baseSpeed = 4.2 * moveMult;
     let pVelX = (fwdX * input.moveY + rightX * input.moveX) * baseSpeed;
     let pVelZ = (fwdZ * input.moveY + rightZ * input.moveX) * baseSpeed;
@@ -522,7 +546,7 @@ export class CombatEngine {
           this.enemyVis.position,
           0.44,
           this.enemyVis.bladeSegment,
-          this.enemyVis.isSwinging || (this.enemyVis.phase === AttackPhase.IDLE && this.enemyVis.staggerTimer <= 0 && this.round >= 2 && Math.random() < 0.0),
+          this.enemyVis.isSwinging,
         );
 
         if (rep.type === CollisionType.ENVIRONMENT) {
@@ -536,40 +560,68 @@ export class CombatEngine {
           this.playerMomentum.applyCollisionImpulse(rep.normal.x, rep.normal.y, rep.normal.z, 5.2);
           this.enemyMomentum.applyCollisionImpulse(-rep.normal.x, -rep.normal.y, -rep.normal.z, 5.2);
           this.enemyPosture = Math.min(this.enemyMaxPosture, this.enemyPosture + atk.postureDamage * 0.6);
+          this.enemyVis.hitReactDirection = Math.atan2(fwdX, fwdZ) - this.enemyVis.yaw;
+          this.enemyVis.hitImpactLevel = 1;
           this.showBanner('Blade Clash', 'Steel Deflected', 'gold', 700);
           this.callbacks.onClash?.(rep.point, false);
-          this.callbacks.onHitstop?.(0.045);
-          this.callbacks.onShake?.(0.2);
+          this.callbacks.onHitstop?.(0.048);
+          this.callbacks.onShake?.(0.22);
           this.attackExecutor.markEntityHit(hitKey);
         } else if (rep.type === CollisionType.ENEMY_BODY) {
           this.lastCollision = CollisionType.ENEMY_BODY;
           const isRiposte = atk.id === 'atk_riposte';
+          const impactTier: 1 | 2 | 3 =
+            atk.isHeavy || isRiposte || atk.baseDamage >= 26
+              ? 3
+              : atk.baseDamage >= 19
+                ? 2
+                : 1;
           const dmg = isRiposte ? atk.baseDamage : atk.baseDamage * (this.enemyVis.staggerTimer > 0 ? 1.25 : 1.0);
           this.enemyHp = Math.max(0, this.enemyHp - dmg);
           this.enemyPosture = Math.min(this.enemyMaxPosture, this.enemyPosture + atk.postureDamage);
           this.enemyVis.hitFlash = 1.0;
+
+          // Technical-action hit reaction: light/medium/heavy impacts scale stun,
+          // recoil distance, hit-stop, and interrupt enemy attacks cleanly.
+          const enemyHitStun = impactTier === 3 ? 0.42 : impactTier === 2 ? 0.3 : 0.22;
+          this.enemyVis.staggerTimer = Math.max(this.enemyVis.staggerTimer, enemyHitStun);
+          this.enemyVis.hitReactDirection = Math.atan2(fwdX, fwdZ) - this.enemyVis.yaw;
+          this.enemyVis.hitImpactLevel = impactTier;
+          if (this.aiActivePatternIdx >= 0) {
+            this.aiActivePatternIdx = -1;
+            this.enemyVis.phase = AttackPhase.IDLE;
+            this.enemyVis.isSwinging = false;
+          }
+
           this.hitsLanded++;
           this.currentCombo++;
           if (this.currentCombo > this.maxCombo) this.maxCombo = this.currentCombo;
           this.score += Math.round(dmg * 10);
 
-          this.playerMomentum.applyCollisionImpulse(-fwdX, 0.1, -fwdZ, atk.isHeavy ? 3.5 : 2.0);
-          this.enemyMomentum.applyCollisionImpulse(fwdX, 0.15, fwdZ, 4.0);
-          this.callbacks.onHitImpact?.(rep.point, atk.isHeavy || isRiposte, true);
-          this.callbacks.onHitstop?.(atk.isHeavy || isRiposte ? 0.065 : 0.032);
-          this.callbacks.onShake?.(atk.isHeavy || isRiposte ? 0.3 : 0.14);
+          this.playerMomentum.applyCollisionImpulse(-fwdX, 0.1, -fwdZ, impactTier === 3 ? 3.8 : impactTier === 2 ? 2.6 : 1.9);
+          this.enemyMomentum.applyCollisionImpulse(fwdX, 0.15, fwdZ, impactTier === 3 ? 5.2 : impactTier === 2 ? 4.0 : 3.0);
+          const bodyRecoil = impactTier === 3 ? 0.22 : impactTier === 2 ? 0.12 : 0.075;
+          this.enemyVis.position.x += fwdX * bodyRecoil;
+          this.enemyVis.position.z += fwdZ * bodyRecoil;
+          this.collision.clampToArena(this.enemyVis.position, 1.0);
+
+          this.callbacks.onHitImpact?.(rep.point, impactTier === 3, true);
+          this.callbacks.onHitstop?.(impactTier === 3 ? 0.072 : impactTier === 2 ? 0.046 : 0.032);
+          this.callbacks.onShake?.(impactTier === 3 ? 0.32 : impactTier === 2 ? 0.2 : 0.13);
           this.attackExecutor.markEntityHit(hitKey);
 
           // Check posture break
           if (this.enemyPosture >= this.enemyMaxPosture) {
             this.enemyPosture = 0;
             this.enemyVis.staggerTimer = 2.0;
+            this.enemyVis.hitImpactLevel = 3;
             this.enemyRiposteTimer = 2.0;
             this.aiActivePatternIdx = -1;
             this.enemyVis.phase = AttackPhase.IDLE;
             this.enemyVis.isSwinging = false;
             this.showBanner('Guard Break', 'Press E for Riposte', 'lapis', 1300);
             this.callbacks.onGuardBreak?.(true);
+            this.callbacks.onHitstop?.(0.085);
           }
 
           // Training mode refills enemy HP cleanly when defeated
@@ -694,19 +746,36 @@ export class CombatEngine {
             this.playerPosture = Math.min(this.playerMaxPosture, this.playerPosture + ev.playerPostureCost);
             this.playerHp = Math.max(1, this.playerHp - pat.damage * ev.hpDamageMult);
             this.playerVis.guardFlash = 0.55;
+            // Keep active guard stance up while triggering a braced physical block recoil
+            this.playerVis.blockRecoilTimer = Math.max(this.playerVis.blockRecoilTimer, 0.18);
+            this.playerVis.hitReactDirection = Math.atan2(fwdX, fwdZ) - this.playerVis.yaw;
+            this.playerVis.position.x += fwdX * 0.06;
+            this.playerVis.position.z += fwdZ * 0.06;
+            this.collision.clampToArena(this.playerVis.position, 1.0);
             this.showBanner('Blocked', `${pat.dir} Guard Matched`, 'stone', 650);
             this.callbacks.onClash?.(contactPt, false);
             this.callbacks.onShake?.(0.14);
           } else if (ev.outcome === DefenseOutcome.GUARD_BREAK) {
             this.playerStamina = 0;
             this.playerPosture = 0;
-            this.playerVis.staggerTimer = 0.9;
+            this.playerVis.staggerTimer = 0.78;
+            this.playerVis.hitReactDirection = Math.atan2(fwdX, fwdZ) - this.playerVis.yaw;
+            this.playerVis.hitImpactLevel = 3;
+            this.playerVis.position.x += fwdX * 0.22;
+            this.playerVis.position.z += fwdZ * 0.22;
+            this.collision.clampToArena(this.playerVis.position, 1.0);
+            if (this.attackExecutor.phase !== AttackPhase.IDLE) {
+              this.attackExecutor.cancel();
+              this.playerVis.isSwinging = false;
+            }
             this.currentCombo = 0;
             const dmg = this.mode === 'training' ? pat.damage * 0.2 : pat.damage * ev.hpDamageMult;
             this.playerHp = Math.max(0, this.playerHp - dmg);
             this.playerVis.hitFlash = 1.0;
             this.showBanner('Guard Broken', 'Out of Stamina', 'crimson', 1000);
             this.callbacks.onGuardBreak?.(false);
+            this.callbacks.onHitstop?.(0.085);
+            this.callbacks.onHitImpact?.(contactPt, true, false);
             this.callbacks.onShake?.(0.32);
           } else {
             // HIT BYPASS (guard absent or wrong direction!)
@@ -715,12 +784,26 @@ export class CombatEngine {
             this.playerHp = Math.max(0, this.playerHp - dmg);
             this.playerPosture = Math.min(this.playerMaxPosture, this.playerPosture + ev.playerPostureCost);
             this.playerVis.hitFlash = 1.0;
+            // Clean body hits interrupt free-blade control and active attacks with tiered stun.
+            const impactTier: 1 | 2 | 3 = pat.damage >= 18 ? 3 : pat.damage >= 16 ? 2 : 1;
+            const playerHitStun = impactTier === 3 ? 0.52 : impactTier === 2 ? 0.4 : 0.32;
+            this.playerVis.staggerTimer = Math.max(this.playerVis.staggerTimer, playerHitStun);
+            this.playerVis.hitReactDirection = Math.atan2(fwdX, fwdZ) - this.playerVis.yaw;
+            this.playerVis.hitImpactLevel = impactTier;
+            const bodyRecoil = impactTier === 3 ? 0.19 : impactTier === 2 ? 0.12 : 0.085;
+            this.playerVis.position.x += fwdX * bodyRecoil;
+            this.playerVis.position.z += fwdZ * bodyRecoil;
+            this.collision.clampToArena(this.playerVis.position, 1.0);
+            if (this.attackExecutor.phase !== AttackPhase.IDLE) {
+              this.attackExecutor.cancel();
+              this.playerVis.isSwinging = false;
+            }
             if (this.defense.activeMode !== GuardMode.NONE) {
               this.showBanner('Guard Bypassed', `Need ${pat.dir} Guard`, 'crimson', 950);
             }
-            this.callbacks.onHitImpact?.(contactPt, pat.dir === 'HIGH', false);
-            this.callbacks.onHitstop?.(0.04);
-            this.callbacks.onShake?.(0.24);
+            this.callbacks.onHitImpact?.(contactPt, impactTier === 3, false);
+            this.callbacks.onHitstop?.(impactTier === 3 ? 0.075 : impactTier === 2 ? 0.055 : 0.042);
+            this.callbacks.onShake?.(impactTier === 3 ? 0.28 : 0.2);
           }
 
           if (this.mode === 'duel' && this.playerHp <= 0) {

@@ -433,34 +433,177 @@ export class WarriorRig {
     enemyTelegraphDir: 'HIGH' | 'LOW' | 'LEFT' | 'RIGHT' | 'THRUST' | 'SPIN' | null,
     enemyPhase: AttackPhase,
     dt: number,
+    combatPose?: {
+      attackGesture?: string;
+      attackDir?: string;
+      attackPhase?: AttackPhase;
+      attackProgress?: number;
+      staggerTimer?: number;
+      hitReactDirection?: number;
+      hitImpactLevel?: 0 | 1 | 2 | 3;
+      blockRecoilTimer?: number;
+    },
   ): void {
     this.root.position.copy(position);
     this.bodyGroup.rotation.y = yaw;
 
     // Subtle procedural footwork stride
+    let baseBodyY = 0;
     if (moveSpeed > 0.2) {
       this.stridePhase += dt * moveSpeed * 2.3;
       const swing = Math.sin(this.stridePhase) * 0.42;
       this.leftLegPivot.rotation.x = swing;
       this.rightLegPivot.rotation.x = -swing;
-      this.bodyGroup.position.y = Math.abs(Math.cos(this.stridePhase)) * 0.035;
+      baseBodyY = Math.abs(Math.cos(this.stridePhase)) * 0.035;
     } else {
       this.leftLegPivot.rotation.x *= Math.exp(-10 * dt);
       this.rightLegPivot.rotation.x *= Math.exp(-10 * dt);
-      this.bodyGroup.position.y = Math.sin(elapsedSec * 2.1) * 0.014;
+      baseBodyY = Math.sin(elapsedSec * 2.1) * 0.014;
     }
 
-    // Torso twist & lean from IK assist
-    this.torsoGroup.rotation.y = ik.torsoYaw;
-    this.torsoGroup.rotation.x = ik.torsoPitch;
-    this.torsoGroup.rotation.z = -ik.torsoLeanX;
+    // ─── LAYERED WHOLE-BODY ATTACK CHOREOGRAPHY ──────────────────────────
+    // Distinguishes anticipation coil, strike execution, follow-through drift,
+    // and recovery settle uniquely for every gesture family.
+    const phase = combatPose?.attackPhase ?? AttackPhase.IDLE;
+    const progress = THREE.MathUtils.clamp(combatPose?.attackProgress ?? 0, 0, 1);
+    const gesture = (combatPose?.attackGesture ?? combatPose?.attackDir ?? '').toUpperCase();
 
-    // Left arm counterbalance
-    this.leftArmPivot.rotation.x = -0.25 - ik.torsoPitch * 0.8 + Math.sin(this.stridePhase) * (moveSpeed > 0.2 ? 0.2 : 0);
-    this.leftArmPivot.rotation.y = -ik.torsoYaw * 0.4;
+    // Signed phase envelope: negative during coil/wind-up, +1 at strike snap, decaying in follow-through/recovery
+    let coilEnv = 0;
+    let strikeEnv = 0;
+    if (phase === AttackPhase.PREPARATION || phase === AttackPhase.WIND_UP) {
+      coilEnv = Math.sin(Math.PI * THREE.MathUtils.clamp(progress / 0.34, 0, 1));
+    } else if (phase === AttackPhase.EXECUTION || phase === AttackPhase.ACTIVE_HIT) {
+      const local = THREE.MathUtils.clamp((progress - 0.22) / 0.48, 0, 1);
+      strikeEnv = Math.sin(Math.PI * local);
+    } else if (phase === AttackPhase.FOLLOW_THROUGH) {
+      strikeEnv = THREE.MathUtils.clamp(1 - (progress - 0.65) / 0.25, 0.15, 0.85) * 0.72;
+    } else if (phase === AttackPhase.RECOVERY) {
+      strikeEnv = THREE.MathUtils.clamp((1 - progress) / 0.25, 0, 1) * 0.25;
+    }
 
-    // Subtle cape flutter
-    this.capeMesh.rotation.x = 0.2 + Math.min(0.45, moveSpeed * 0.09) + Math.sin(elapsedSec * 3.4) * 0.06;
+    let attackYaw = 0;
+    let attackPitch = 0;
+    let attackLean = 0;
+    let attackDrop = 0;
+    let legCounter = 0;
+    let legStrideOffset = 0;
+
+    if (gesture.includes('DOUBLE')) {
+      const spinSign = gesture.includes('CCW') ? -1 : 1;
+      const dualSpin = (coilEnv * -0.55) + strikeEnv * (Math.sin(progress * Math.PI * 3.6) * 0.92 + spinSign * 0.55);
+      attackYaw = spinSign * dualSpin;
+      attackPitch = 0.14 * strikeEnv - 0.1 * coilEnv;
+      attackLean = -0.22 * spinSign * strikeEnv;
+      attackDrop = 0.09 * strikeEnv + 0.06 * coilEnv;
+      legCounter = spinSign * 0.52 * strikeEnv;
+      legStrideOffset = 0.22 * strikeEnv;
+    } else if (gesture.includes('REVERSE')) {
+      // Feint coil one direction, violent whip back the opposite way
+      attackYaw = -0.78 * coilEnv + 0.95 * strikeEnv;
+      attackPitch = -0.14 * coilEnv + 0.18 * strikeEnv;
+      attackLean = 0.16 * coilEnv - 0.2 * strikeEnv;
+      attackDrop = 0.07 * (coilEnv + strikeEnv);
+      legCounter = -0.35 * coilEnv + 0.42 * strikeEnv;
+    } else if (gesture.includes('CIRCLE') || gesture.includes('SPIN')) {
+      const spinSign = gesture.includes('CCW') ? -1 : 1;
+      const scale = gesture.includes('HALF') ? 0.65 : 0.9;
+      attackYaw = spinSign * (-0.52 * coilEnv + scale * strikeEnv);
+      attackPitch = 0.12 * strikeEnv - 0.12 * coilEnv;
+      attackLean = -0.18 * spinSign * strikeEnv + 0.1 * spinSign * coilEnv;
+      attackDrop = 0.08 * coilEnv + 0.05 * strikeEnv;
+      legCounter = spinSign * (0.4 * strikeEnv - 0.22 * coilEnv);
+      legStrideOffset = 0.16 * strikeEnv;
+    } else if (gesture.includes('PUSH_PULL')) {
+      const drawPhase = progress > 0.52 ? 1 : -1;
+      attackYaw = drawPhase < 0 ? -0.22 * strikeEnv : 0.54 * strikeEnv;
+      attackPitch = -0.24 * coilEnv + (drawPhase < 0 ? 0.34 : -0.1) * strikeEnv;
+      attackLean = drawPhase < 0 ? -0.1 * strikeEnv : -0.18 * strikeEnv;
+      attackDrop = 0.07 * strikeEnv;
+      legStrideOffset = 0.32 * strikeEnv;
+    } else if (gesture.includes('THRUST') || gesture.includes('RIPOSTE')) {
+      // Coiled back over rear heel -> deep forward piercing lunge
+      attackYaw = -0.45 * coilEnv + 0.24 * strikeEnv;
+      attackPitch = -0.18 * coilEnv + 0.34 * strikeEnv;
+      attackLean = -0.08 * coilEnv + 0.1 * strikeEnv;
+      attackDrop = 0.04 * coilEnv + 0.1 * strikeEnv;
+      legStrideOffset = 0.38 * strikeEnv - 0.18 * coilEnv;
+    } else if (gesture.includes('SPECIAL') || gesture.includes('OVERHEAD') || gesture.includes('FLICK_DOWN') || gesture === 'HIGH') {
+      // High arched back-lean anticipation -> crushing downward slam
+      attackYaw = -0.18 * coilEnv + 0.12 * strikeEnv;
+      attackPitch = -0.42 * coilEnv + 0.44 * strikeEnv;
+      attackLean = -0.06 * coilEnv + 0.08 * strikeEnv;
+      attackDrop = -0.02 * coilEnv + 0.12 * strikeEnv;
+      legStrideOffset = 0.26 * strikeEnv;
+    } else if (gesture.includes('FLICK_UP')) {
+      // Deep crouching dip -> explosive rising uppercut extension
+      attackYaw = 0.28 * coilEnv - 0.3 * strikeEnv;
+      attackPitch = 0.32 * coilEnv - 0.38 * strikeEnv;
+      attackLean = 0.1 * coilEnv - 0.12 * strikeEnv;
+      attackDrop = 0.14 * coilEnv - 0.03 * strikeEnv;
+      legStrideOffset = 0.2 * strikeEnv;
+    } else if (gesture === 'LOW') {
+      // Wide low sweeping crouch
+      attackYaw = -0.42 * coilEnv + 0.52 * strikeEnv;
+      attackPitch = 0.24 * coilEnv + 0.26 * strikeEnv;
+      attackLean = 0.18 * strikeEnv;
+      attackDrop = 0.16 * (coilEnv * 0.7 + strikeEnv);
+      legStrideOffset = 0.28 * strikeEnv;
+    } else if (gesture.includes('LEFT') || gesture.includes('RIGHT') || gesture.includes('DIAGONAL')) {
+      const leftward = gesture.includes('LEFT') || gesture.includes('UL') || gesture.includes('DL');
+      const upward = gesture.includes('UL') || gesture.includes('UR');
+      const sign = leftward ? 1 : -1;
+      attackYaw = -0.42 * sign * coilEnv + 0.54 * sign * strikeEnv;
+      attackPitch = (upward ? 0.18 : -0.18) * coilEnv + (upward ? -0.2 : 0.22) * strikeEnv;
+      attackLean = -0.12 * sign * coilEnv + 0.16 * sign * strikeEnv;
+      attackDrop = 0.06 * (coilEnv * 0.5 + strikeEnv);
+      legCounter = 0.28 * sign * strikeEnv - 0.18 * sign * coilEnv;
+      legStrideOffset = 0.2 * strikeEnv;
+    }
+
+    // ─── DIRECTIONAL HIT REACTION (LIGHT / MEDIUM / HEAVY) ──────────────
+    // `hitReactDirection` is attacker forward direction relative to defender facing.
+    // A frontal hit travels INTO the defender (cos = -1), so recoiling WITH travel
+    // pitches the torso backward (negative rotation.x) and slides body away.
+    const tier = combatPose?.hitImpactLevel ?? 0;
+    const tierScale = tier === 3 ? 1.38 : tier === 2 ? 1.0 : tier === 1 ? 0.68 : 0.9;
+    const stunNorm = THREE.MathUtils.clamp((combatPose?.staggerTimer ?? 0) / (tier === 3 ? 0.48 : 0.34), 0, 1);
+    const hitDir = combatPose?.hitReactDirection ?? 0;
+    const hitX = Math.sin(hitDir); // lateral travel direction in defender local frame
+    const hitZ = Math.cos(hitDir); // forward/back travel direction (-1 = frontal hit coming in)
+    const hitPulse = stunNorm * (0.68 + 0.32 * Math.sin((combatPose?.staggerTimer ?? 0) * 18)) * tierScale;
+
+    // Braced recoil during normal matched block (keeps sword guard active!)
+    const blockNorm = THREE.MathUtils.clamp((combatPose?.blockRecoilTimer ?? 0) / 0.18, 0, 1);
+    const blockPulse = blockNorm * 0.42;
+
+    this.torsoGroup.rotation.y = ik.torsoYaw + attackYaw + hitX * 0.26 * hitPulse;
+    this.torsoGroup.rotation.x = ik.torsoPitch + attackPitch + hitZ * 0.28 * hitPulse + hitZ * 0.14 * blockPulse;
+    this.torsoGroup.rotation.z = -ik.torsoLeanX + attackLean - hitX * 0.22 * hitPulse - hitX * 0.08 * blockPulse;
+
+    this.bodyGroup.position.x = hitX * 0.08 * hitPulse + hitX * 0.03 * blockPulse;
+    this.bodyGroup.position.z = hitZ * 0.075 * hitPulse + hitZ * 0.035 * blockPulse;
+    this.bodyGroup.position.y = baseBodyY - attackDrop - stunNorm * 0.06 * tierScale;
+
+    // Counterbalance free arm & dynamic leg planting
+    this.leftArmPivot.rotation.x =
+      -0.25 - ik.torsoPitch * 0.8 + Math.sin(this.stridePhase) * (moveSpeed > 0.2 ? 0.2 : 0) - attackPitch * 0.55 - Math.abs(hitZ) * 0.28 * hitPulse;
+    this.leftArmPivot.rotation.y = -ik.torsoYaw * 0.4 - attackYaw * 0.4;
+    this.leftArmPivot.rotation.z = -Math.abs(hitX) * 0.22 * hitPulse;
+
+    this.leftLegPivot.rotation.y = legCounter + hitX * 0.14 * hitPulse;
+    this.rightLegPivot.rotation.y = -legCounter - hitX * 0.14 * hitPulse;
+    this.leftLegPivot.rotation.z = -attackLean * 0.38;
+    this.rightLegPivot.rotation.z = attackLean * 0.38;
+    this.leftLegPivot.rotation.x += legStrideOffset;
+    this.rightLegPivot.rotation.x -= legStrideOffset * 0.7;
+
+    // Dynamic cape whip reacting to attacks & impact knockback
+    this.capeMesh.rotation.x =
+      0.2 +
+      Math.min(0.55, moveSpeed * 0.09 + Math.abs(attackPitch) * 0.5 + Math.abs(hitZ) * 0.45 * hitPulse) +
+      Math.sin(elapsedSec * 3.4) * 0.06;
+    this.capeMesh.rotation.z = -attackYaw * 0.22 - hitX * 0.25 * hitPulse;
 
     // Orient right arm IK bones cleanly in body local space
     this.orientSegment(
