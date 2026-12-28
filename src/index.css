@@ -1,0 +1,71 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cinzel", Georgia, serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-obsidian: #130f0b;
+  --color-limestone: #efe6d4;
+  --color-gold: #d8a64a;
+  --color-lapis: #2f729f;
+  --color-crimson: #c24030;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #120e0a;
+    color: #efe6d4;
+    font-family: var(--font-sans);
+    touch-action: none;
+  }
+}
+
+/* Custom hairline range sliders for calibration drawer */
+input[type="range"].persia-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(239, 230, 212, 0.16);
+  outline: none;
+}
+
+input[type="range"].persia-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #d8a64a;
+  border: 1px solid #130f0b;
+  cursor: pointer;
+}
+
+input[type="range"].persia-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #d8a64a;
+  border: 1px solid #130f0b;
+  cursor: pointer;
+}
+
+/* Subtle thin scrollbar for debug drawer */
+.persia-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+.persia-scroll::-webkit-scrollbar-track {
+  background: rgba(19, 15, 11, 0.3);
+}
+.persia-scroll::-webkit-scrollbar-thumb {
+  background: rgba(216, 166, 74, 0.35);
+  border-radius: 3px;
+}

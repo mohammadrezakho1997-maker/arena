@@ -1,0 +1,6 @@
+{
+  "name": "Project Persia",
+  "description": "Hybrid physical right-analog sword control and gesture-recognition 3D combat system set in the Apadana courtyard of Persepolis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,521 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { CombatAudio } from '../audio/CombatAudio';
+import { CombatEngine } from '../combat/CombatEngine';
+import { DebugSnapshot, GestureThresholds, GuardMode } from '../combat/types';
+import { buildPersepolisArena, PersepolisArenaHandle } from './PersepolisArena';
+import { ArenaTextures, createArenaTextures } from './textures';
+import { WarriorRig } from './WarriorRig';
+
+interface SparkParticle {
+  x: number; y: number; z: number;
+  vx: number; vy: number; vz: number;
+  life: number;
+  maxLife: number;
+}
+
+const MAX_PARTICLES = 96;
+
+/** Detect software WebGL rasterizers strictly from GPU renderer string. */
+function detectSoftwareWebGL(): boolean {
+  try {
+    const probe = document.createElement('canvas');
+    const gl = probe.getContext('webgl2') || probe.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+export class PersiaScene {
+  private readonly container: HTMLElement;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene = new THREE.Scene();
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly isSoftwareGl: boolean;
+  private readonly textures: ArenaTextures;
+  private readonly arena: PersepolisArenaHandle;
+  private readonly playerRig: WarriorRig;
+  private readonly enemyRig: WarriorRig;
+
+  public readonly engine = new CombatEngine();
+  public readonly audio = new CombatAudio();
+
+  // Optional 3D debug gizmos (target orb, reach cage, momentum arrow)
+  private readonly gizmoGroup = new THREE.Group();
+  private readonly targetOrb: THREE.Mesh;
+  private readonly reachCage: THREE.LineSegments;
+  public showGizmos = false;
+
+  // Pooled spark & dust burst particles
+  private readonly particles: SparkParticle[] = [];
+  private readonly sparkGeo: THREE.BufferGeometry;
+  private readonly sparkPositions: Float32Array;
+  private readonly sparkColors: Float32Array;
+  private readonly sparkPoints: THREE.Points;
+
+  // Camera & juice state
+  private frameId = 0;
+  private lastFrameMs = performance.now();
+  private hitstopTimer = 0;
+  private shakeAmount = 0;
+  private readonly camTargetPos = new THREE.Vector3(0, 3.2, 8.2);
+  private readonly camLookAt = new THREE.Vector3(0, 1.35, 0);
+  private readonly _curLookAt = new THREE.Vector3(0, 1.35, 0);
+  private readonly _tmpV = new THREE.Vector3();
+
+  private lastHudPushMs = 0;
+  private onSnapshot: (snap: DebugSnapshot) => void;
+  private disposed = false;
+
+  // Event handler refs for cleanup
+  private readonly handleResize: () => void;
+  private readonly handleKeyDown: (e: KeyboardEvent) => void;
+  private readonly handleKeyUp: (e: KeyboardEvent) => void;
+  private readonly handleBlur: () => void;
+  private readonly handleContextLost: (e: Event) => void;
+
+  constructor(container: HTMLElement, onSnapshot: (snap: DebugSnapshot) => void) {
+    this.container = container;
+    this.onSnapshot = onSnapshot;
+    this.isSoftwareGl = detectSoftwareWebGL();
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    container.appendChild(this.renderer.domElement);
+
+    // Warm golden Persepolis daylight sky + matching horizon haze
+    const skyColor = 0xcfb996;
+    this.scene.background = new THREE.Color(skyColor);
+    this.scene.fog = new THREE.FogExp2(0xd6bf9a, 0.0115);
+
+    // Procedural studio environment map for crisp metallic shamshir & gold reflections
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    this.camera = new THREE.PerspectiveCamera(
+      48,
+      (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight),
+      0.15,
+      260,
+    );
+    this.camera.position.set(5.5, 4.2, 11.2);
+    this.camera.lookAt(0, 1.4, -0.5);
+
+    // ─── BALANCED WARM/COOL PERSEPOLIS LIGHTING RIG ──────────────────────
+    const hemi = new THREE.HemisphereLight(0xaad1ee, 0xa87c49, 0.78);
+    hemi.position.set(0, 40, 0);
+    this.scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(0xffe6b5, 2.15);
+    sun.position.set(16, 24, 14);
+    sun.castShadow = true;
+    sun.shadow.mapSize.width = 2048;
+    sun.shadow.mapSize.height = 2048;
+    const d = 18;
+    sun.shadow.camera.left = -d;
+    sun.shadow.camera.right = d;
+    sun.shadow.camera.top = d;
+    sun.shadow.camera.bottom = -d;
+    sun.shadow.camera.near = 2;
+    sun.shadow.camera.far = 70;
+    sun.shadow.bias = -0.0005;
+    sun.shadow.normalBias = 0.02;
+    this.scene.add(sun);
+
+    const rim = new THREE.DirectionalLight(0x9bc4e8, 0.65);
+    rim.position.set(-14, 10, -18);
+    this.scene.add(rim);
+
+    // ─── BUILD ARENA & WARRIORS ──────────────────────────────────────────
+    this.textures = createArenaTextures(this.renderer);
+    this.arena = buildPersepolisArena(this.textures);
+    this.scene.add(this.arena.group);
+
+    this.playerRig = new WarriorRig(
+      {
+        tunic: 0x204d75, // royal lapis blue
+        cape: 0xa82e24,  // crimson sash
+        armor: 0x7b5c34, // oiled bronze
+        gold: 0xd9a84c,
+        skin: 0xb9855a,
+        blade: 0xe3e6ec,
+        hasShield: false,
+      },
+      this.textures.contactShadow,
+    );
+    this.scene.add(this.playerRig.root, this.playerRig.trailMesh);
+
+    this.enemyRig = new WarriorRig(
+      {
+        tunic: 0x5d1f18, // dark terracotta crimson
+        cape: 0x23201b,
+        armor: 0x5c4732, // dark bronze
+        gold: 0xc99640,
+        skin: 0xab774f,
+        blade: 0xd6d2c8,
+        hasShield: true,
+      },
+      this.textures.contactShadow,
+    );
+    this.scene.add(this.enemyRig.root, this.enemyRig.trailMesh);
+
+    // ─── 3D DEBUG GIZMOS (Target Orb + Constrained Reach Box) ────────────
+    this.targetOrb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.085, 12, 10),
+      new THREE.MeshBasicMaterial({ color: 0x5ab2df, wireframe: false, transparent: true, opacity: 0.9 }),
+    );
+    const boxGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.9, 1.44, 0.99));
+    this.reachCage = new THREE.LineSegments(
+      boxGeo,
+      new THREE.LineBasicMaterial({ color: 0xd8a64a, transparent: true, opacity: 0.45 }),
+    );
+    this.reachCage.position.set(0.1, 1.2, 0.66);
+    this.gizmoGroup.add(this.targetOrb, this.reachCage);
+    this.gizmoGroup.visible = false;
+    this.scene.add(this.gizmoGroup);
+
+    // ─── POOLED SPARK & DUST PARTICLE BURSTS ─────────────────────────────
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      this.particles.push({ x: 0, y: -10, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1 });
+    }
+    this.sparkPositions = new Float32Array(MAX_PARTICLES * 3);
+    this.sparkColors = new Float32Array(MAX_PARTICLES * 3);
+    this.sparkGeo = new THREE.BufferGeometry();
+    this.sparkGeo.setAttribute('position', new THREE.BufferAttribute(this.sparkPositions, 3));
+    this.sparkGeo.setAttribute('color', new THREE.BufferAttribute(this.sparkColors, 3));
+    this.sparkPoints = new THREE.Points(
+      this.sparkGeo,
+      new THREE.PointsMaterial({
+        size: 0.14,
+        vertexColors: true,
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    this.sparkPoints.frustumCulled = false;
+    this.scene.add(this.sparkPoints);
+
+    // Wire combat audio & juice callbacks
+    this.engine.callbacks = {
+      onHitImpact: (pt, isHeavy) => {
+        this.audio.playHit(isHeavy);
+        this.spawnBurst(pt, isHeavy ? 20 : 12, isHeavy ? 0xffa64a : 0xe34b32);
+      },
+      onClash: (pt, isPerfect) => {
+        this.audio.playClash(isPerfect);
+        this.spawnBurst(pt, isPerfect ? 30 : 16, isPerfect ? 0x6ad0ff : 0xffe492);
+      },
+      onWallImpact: (pt) => {
+        this.audio.playWallClang();
+        this.spawnBurst(pt, 10, 0xd8c296);
+      },
+      onSwing: (vel, isHeavy) => {
+        this.audio.playSwing(vel, isHeavy);
+      },
+      onGuardBreak: () => {
+        this.audio.playGuardBreak();
+        this.spawnBurst(this.engine.enemyVis.position.clone().setY(1.3), 24, 0x5ab2df);
+      },
+      onFootstep: () => {
+        this.audio.playFootstep();
+      },
+      onOutcome: (victory) => {
+        this.audio.playOutcomeHorn(victory);
+      },
+      onShake: (amt) => {
+        this.shakeAmount = Math.max(this.shakeAmount, amt);
+      },
+      onHitstop: (dur) => {
+        this.hitstopTimer = Math.max(this.hitstopTimer, dur);
+      },
+    };
+
+    // Pre-warm shaders once on real GPUs
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    // Bind input & resize listeners
+    this.handleResize = () => {
+      const w = this.container.clientWidth || window.innerWidth;
+      const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(w, h);
+    };
+
+    this.handleKeyDown = (e: KeyboardEvent) => {
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+        e.preventDefault();
+      }
+      this.audio.unlock();
+      this.engine.sampler.onKeyDown(e.code);
+    };
+
+    this.handleKeyUp = (e: KeyboardEvent) => {
+      this.engine.sampler.onKeyUp(e.code);
+    };
+
+    this.handleBlur = () => {
+      this.engine.sampler.clearHeld();
+    };
+
+    this.handleContextLost = (e: Event) => {
+      e.preventDefault();
+    };
+
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.handleKeyDown, { passive: false });
+    window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleBlur);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+
+    this.scheduleNext();
+  }
+
+  private spawnBurst(pt: THREE.Vector3, count: number, colorHex: number): void {
+    const col = new THREE.Color(colorHex);
+    let spawned = 0;
+    for (let i = 0; i < MAX_PARTICLES && spawned < count; i++) {
+      const p = this.particles[i];
+      if (p.life > 0) continue;
+      p.x = pt.x;
+      p.y = pt.y;
+      p.z = pt.z;
+      const theta = Math.random() * Math.PI * 2;
+      const spd = 2.2 + Math.random() * 5.2;
+      p.vx = Math.cos(theta) * spd;
+      p.vy = 1.0 + Math.random() * 4.2;
+      p.vz = Math.sin(theta) * spd;
+      p.maxLife = 0.25 + Math.random() * 0.35;
+      p.life = p.maxLife;
+      this.sparkColors[i * 3] = col.r;
+      this.sparkColors[i * 3 + 1] = col.g;
+      this.sparkColors[i * 3 + 2] = col.b;
+      spawned++;
+    }
+    (this.sparkGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  private updateParticles(dt: number): void {
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const p = this.particles[i];
+      if (p.life > 0) {
+        p.life -= dt;
+        p.vy -= 11.5 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        this.sparkPositions[i * 3] = p.x;
+        this.sparkPositions[i * 3 + 1] = p.y;
+        this.sparkPositions[i * 3 + 2] = p.z;
+      } else {
+        this.sparkPositions[i * 3 + 1] = -20;
+      }
+    }
+    (this.sparkGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  private updateCamera(dt: number): void {
+    const pv = this.engine.playerVis;
+    const ev = this.engine.enemyVis;
+
+    if (this.engine.mode === 'title') {
+      const t = this.engine.elapsedSec * 0.16;
+      const radius = 10.6;
+      this.camTargetPos.set(Math.sin(t + 0.5) * radius, 4.1 + Math.sin(t * 1.4) * 0.4, Math.cos(t + 0.5) * radius * 0.85);
+      this.camLookAt.set(0, 1.85, -3.5);
+    } else {
+      // Dynamic over-the-shoulder duel framing keeping both warriors & Apadana in shot
+      const midX = (pv.position.x + ev.position.x) * 0.5;
+      const midZ = (pv.position.z + ev.position.z) * 0.5;
+      const backX = -Math.sin(pv.yaw);
+      const backZ = -Math.cos(pv.yaw);
+      const sideX = Math.cos(pv.yaw);
+      const sideZ = -Math.sin(pv.yaw);
+
+      this.camTargetPos.set(
+        pv.position.x + backX * 4.4 + sideX * 0.9,
+        2.55,
+        pv.position.z + backZ * 4.4 + sideZ * 0.9,
+      );
+      this.camLookAt.set(midX, 1.38, midZ);
+    }
+
+    const alpha = 1 - Math.exp(-7.5 * dt);
+    this.camera.position.lerp(this.camTargetPos, alpha);
+    this._curLookAt.lerp(this.camLookAt, alpha);
+
+    // Decaying camera shake on heavy strikes/parries
+    if (this.shakeAmount > 0.002) {
+      const sx = (Math.random() - 0.5) * this.shakeAmount;
+      const sy = (Math.random() - 0.5) * this.shakeAmount;
+      this.camera.position.x += sx;
+      this.camera.position.y += sy;
+      this.shakeAmount *= Math.exp(-14 * dt);
+    } else {
+      this.shakeAmount = 0;
+    }
+    this.camera.lookAt(this._curLookAt);
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+    const nowMs = performance.now();
+    const rawDt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    this.lastFrameMs = nowMs;
+
+    let simDt = rawDt;
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - rawDt);
+      simDt = rawDt * 0.08;
+    }
+
+    this.engine.step(simDt, nowMs);
+    this.arena.update(this.engine.elapsedSec);
+
+    const pv = this.engine.playerVis;
+    const ev = this.engine.enemyVis;
+
+    this.playerRig.sync(
+      pv.position,
+      pv.yaw,
+      pv.swordController.ikPose,
+      pv.moveSpeed,
+      this.engine.elapsedSec,
+      pv.hitFlash,
+      pv.guardFlash,
+      pv.weaponTrailColor,
+      pv.trailIntensity,
+      pv.bladeSegment,
+      pv.guardMode,
+      null,
+      ev.phase,
+      simDt,
+    );
+
+    this.enemyRig.sync(
+      ev.position,
+      ev.yaw,
+      ev.swordController.ikPose,
+      ev.moveSpeed,
+      this.engine.elapsedSec,
+      ev.hitFlash,
+      0,
+      ev.weaponTrailColor,
+      ev.isSwinging ? 0.92 : 0.08,
+      ev.bladeSegment,
+      GuardMode.NONE,
+      ev.attackDir,
+      ev.phase,
+      simDt,
+    );
+
+    // Sync optional 3D IK target gizmos in player's local frame
+    this.gizmoGroup.visible = this.showGizmos && this.engine.mode !== 'title';
+    if (this.gizmoGroup.visible) {
+      this.gizmoGroup.position.copy(pv.position);
+      this.gizmoGroup.rotation.y = pv.yaw;
+      this.targetOrb.position.set(
+        pv.swordController.targetX,
+        pv.swordController.targetY,
+        pv.swordController.targetZ,
+      );
+      void this._tmpV;
+    }
+
+    this.updateParticles(rawDt);
+    this.updateCamera(rawDt);
+    this.renderer.render(this.scene, this.camera);
+
+    // Throttle React snapshot updates (~20Hz) so 60fps WebGL loop never stalls React
+    if (nowMs - this.lastHudPushMs >= 48) {
+      this.lastHudPushMs = nowMs;
+      this.onSnapshot(this.engine.buildDebugSnapshot());
+    }
+
+    this.scheduleNext();
+  };
+
+  private scheduleNext(): void {
+    if (this.disposed) return;
+    if (this.isSoftwareGl) {
+      const gl = this.renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        const status = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (status === gl.UNSIGNALED) {
+          this.frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          this.frameId = window.setTimeout(this.tick, 80);
+        }
+      };
+      this.frameId = window.setTimeout(poll, 5);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  }
+
+  public startMode(mode: 'title' | 'duel' | 'training', round = 1): void {
+    this.audio.unlock();
+    this.engine.startMode(mode, round);
+    this.onSnapshot(this.engine.buildDebugSnapshot());
+  }
+
+  public setPaused(p: boolean): void {
+    this.engine.paused = p;
+    this.onSnapshot(this.engine.buildDebugSnapshot());
+  }
+
+  public setMuted(m: boolean): void {
+    this.audio.setMuted(m);
+  }
+
+  public updateThresholds(partial: Partial<GestureThresholds>): void {
+    this.engine.updateThresholds(partial);
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleBlur);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+    this.playerRig.dispose();
+    this.enemyRig.dispose();
+    this.arena.dispose();
+    this.textures.dispose();
+    this.sparkGeo.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}
