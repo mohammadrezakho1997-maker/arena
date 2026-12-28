@@ -2,7 +2,20 @@ import * as THREE from 'three';
 import { AttackExecutor } from './AttackExecutor';
 import { BladeMomentum } from './BladeMomentum';
 import { CollisionSystem, Segment3D } from './CollisionSystem';
+import {
+  CombatFacingController,
+  DEFAULT_ENEMY_FACING,
+  DEFAULT_PLAYER_FACING,
+  wrapAngle,
+} from './CombatFacingController';
 import { CombatIntentResolver } from './CombatIntentResolver';
+import {
+  classifyEnemyAttackTier,
+  classifyPlayerAttackTier,
+  CombatReactionController,
+  getEnemyReactionProfile,
+  getPlayerReactionProfile,
+} from './CombatReactionController';
 import { DefensiveSystem } from './DefensiveSystem';
 import { InputSampler } from './InputSampler';
 import { SwordGestureRecognizer } from './SwordGestureRecognizer';
@@ -42,6 +55,7 @@ export interface EnemyVisualState {
   staggerTimer: number;
   hitReactDirection: number;
   hitImpactLevel: 0 | 1 | 2 | 3;
+  clashRecoilTimer: number;
   hitFlash: number;
   swordController: SwordMovementController;
   moveSpeed: number;
@@ -66,6 +80,7 @@ export interface PlayerVisualState {
   hitReactDirection: number;
   hitImpactLevel: 0 | 1 | 2 | 3;
   blockRecoilTimer: number;
+  clashRecoilTimer: number;
 }
 
 const ENEMY_ATTACK_PATTERNS: Array<{
@@ -97,6 +112,10 @@ export class CombatEngine {
   public readonly attackExecutor = new AttackExecutor();
   public readonly defense = new DefensiveSystem();
   public readonly collision = new CollisionSystem();
+  public readonly playerFacing = new CombatFacingController(Math.PI, DEFAULT_PLAYER_FACING);
+  public readonly enemyFacing = new CombatFacingController(0, DEFAULT_ENEMY_FACING);
+  public readonly playerReaction = new CombatReactionController();
+  public readonly enemyReaction = new CombatReactionController();
 
   public readonly enemyMomentum = new BladeMomentum({ mass: 1.5 });
   public readonly enemySword = new SwordMovementController(undefined, this.enemyMomentum);
@@ -148,6 +167,10 @@ export class CombatEngine {
   private lastBannerId = 0;
   private activeBanner: CombatEventBanner | null = null;
   private simTimeMs = 0;
+  private aiStrafeDir = 1;
+  private aiStrafeTimer = 1.6;
+  private aiEvadeTimer = 0;
+  private readonly _moveOut = { x: 0, z: 0 };
 
   // Pre-allocated trail ring passed to UI debug stick canvas
   private readonly trailBuffer: Array<{ x: number; y: number; age: number }>;
@@ -176,6 +199,7 @@ export class CombatEngine {
       hitReactDirection: 0,
       hitImpactLevel: 0,
       blockRecoilTimer: 0,
+      clashRecoilTimer: 0,
     };
 
     this.enemyVis = {
@@ -187,6 +211,7 @@ export class CombatEngine {
       staggerTimer: 0,
       hitReactDirection: 0,
       hitImpactLevel: 0,
+      clashRecoilTimer: 0,
       hitFlash: 0,
       swordController: this.enemySword,
       moveSpeed: 0,
@@ -239,6 +264,8 @@ export class CombatEngine {
             : 'Royal Anusiya';
 
     this.playerVis.position.set(0, 0, 2.75);
+    this.playerFacing.reset(Math.PI);
+    this.playerReaction.reset();
     this.playerVis.yaw = Math.PI;
     this.playerVis.hitFlash = 0;
     this.playerVis.guardFlash = 0;
@@ -246,13 +273,17 @@ export class CombatEngine {
     this.playerVis.hitReactDirection = 0;
     this.playerVis.hitImpactLevel = 0;
     this.playerVis.blockRecoilTimer = 0;
+    this.playerVis.clashRecoilTimer = 0;
 
     this.enemyVis.position.set(0, 0, -2.55);
+    this.enemyFacing.reset(0);
+    this.enemyReaction.reset();
     this.enemyVis.yaw = 0;
     this.enemyVis.hitFlash = 0;
     this.enemyVis.staggerTimer = 0;
     this.enemyVis.hitReactDirection = 0;
     this.enemyVis.hitImpactLevel = 0;
+    this.enemyVis.clashRecoilTimer = 0;
     this.enemyVis.phase = AttackPhase.IDLE;
     this.enemyVis.phaseProgress = 0;
     this.enemyVis.isSwinging = false;
@@ -260,6 +291,9 @@ export class CombatEngine {
     this.aiDecisionTimer = mode === 'training' ? 2.4 : Math.max(0.85, 1.6 - (round - 1) * 0.22);
     this.aiAttackElapsed = 0;
     this.enemyRiposteTimer = 0;
+    this.aiStrafeDir = 1;
+    this.aiStrafeTimer = 1.6;
+    this.aiEvadeTimer = 0;
 
     this.attackExecutor.cancel();
     this.resolver.reset();
@@ -316,10 +350,10 @@ export class CombatEngine {
       this.activeBanner = null;
     }
 
-    // Visual flash decays even while paused/title
-    this.playerVis.hitFlash = Math.max(0, this.playerVis.hitFlash - dt * 4.5);
-    this.playerVis.guardFlash = Math.max(0, this.playerVis.guardFlash - dt * 3.8);
-    this.enemyVis.hitFlash = Math.max(0, this.enemyVis.hitFlash - dt * 4.5);
+    // Reaction timers & flashes decay cleanly via CombatReactionController
+    this.playerReaction.decay(dt);
+    this.enemyReaction.decay(dt);
+    this.syncVisualReactions();
 
     if (this.paused) return;
 
@@ -352,18 +386,7 @@ export class CombatEngine {
       }
     }
 
-    // Timers
-    if (this.playerVis.staggerTimer > 0) {
-      this.playerVis.staggerTimer = Math.max(0, this.playerVis.staggerTimer - dt);
-      if (this.playerVis.staggerTimer === 0) this.playerVis.hitImpactLevel = 0;
-    }
-    if (this.playerVis.blockRecoilTimer > 0) {
-      this.playerVis.blockRecoilTimer = Math.max(0, this.playerVis.blockRecoilTimer - dt);
-    }
-    if (this.enemyVis.staggerTimer > 0) {
-      this.enemyVis.staggerTimer = Math.max(0, this.enemyVis.staggerTimer - dt);
-      if (this.enemyVis.staggerTimer === 0) this.enemyVis.hitImpactLevel = 0;
-    }
+    // Riposte window timer
     if (this.enemyRiposteTimer > 0) this.enemyRiposteTimer = Math.max(0, this.enemyRiposteTimer - dt);
 
     // Passive stamina & posture regeneration
@@ -422,28 +445,26 @@ export class CombatEngine {
     this.defense.update(intent.guardMode, input.ltJustPressed, intent.deflectionGesture, nowMs);
     this.playerVis.guardMode = this.defense.activeMode;
 
-    // ─── PLAYER MOVEMENT & LOCK-ON ───────────────────────────────────────
-    const toEnemyX = this.enemyVis.position.x - this.playerVis.position.x;
-    const toEnemyZ = this.enemyVis.position.z - this.playerVis.position.z;
-    const distToEnemy = Math.hypot(toEnemyX, toEnemyZ);
-    const desiredYaw = Math.atan2(toEnemyX, toEnemyZ);
+    // ─── AUTHORITATIVE PERMANENT OPPONENT-FACING & MOVEMENT ──────────────
+    // Root character orientation ALWAYS tracks the opponent during an active duel,
+    // cleanly separated from left-stick/WASD movement direction (strafe/retreat/advance).
+    const activeDuel = this.mode === 'duel' || this.mode === 'training';
+    this.playerVis.yaw = this.playerFacing.update(
+      this.playerVis.position.x,
+      this.playerVis.position.z,
+      this.enemyVis.position.x,
+      this.enemyVis.position.z,
+      dt,
+      activeDuel || this.lockedOn,
+    );
 
-    if (this.lockedOn) {
-      let yawDiff = desiredYaw - this.playerVis.yaw;
-      while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
-      while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-      this.playerVis.yaw += yawDiff * (1 - Math.exp(-10 * dt));
-    }
-
-    const fwdX = Math.sin(this.playerVis.yaw);
-    const fwdZ = Math.cos(this.playerVis.yaw);
-    const rightX = -Math.cos(this.playerVis.yaw);
-    const rightZ = Math.sin(this.playerVis.yaw);
+    const { fwdX, fwdZ, rightX, rightZ, distance: distToEnemy } = this.playerFacing.basis;
 
     const moveMult = this.playerVis.staggerTimer > 0 ? 0.06 : input.ltHeld ? 0.62 : 1.0;
     const baseSpeed = 4.2 * moveMult;
-    let pVelX = (fwdX * input.moveY + rightX * input.moveX) * baseSpeed;
-    let pVelZ = (fwdZ * input.moveY + rightZ * input.moveX) * baseSpeed;
+    this.playerFacing.computeMovementVelocity(input.moveX, input.moveY, baseSpeed, this._moveOut);
+    let pVelX = this._moveOut.x;
+    let pVelZ = this._moveOut.z;
 
     // Apply attack lunge motion warping
     const atkPose = this.attackExecutor.step(dt, input.stickX, input.stickY);
@@ -557,36 +578,33 @@ export class CombatEngine {
           this.attackExecutor.markEntityHit(hitKey);
         } else if (rep.type === CollisionType.ENEMY_WEAPON && this.enemyVis.isSwinging && this.enemyRiposteTimer <= 0) {
           this.lastCollision = CollisionType.ENEMY_WEAPON;
-          this.playerMomentum.applyCollisionImpulse(rep.normal.x, rep.normal.y, rep.normal.z, 5.2);
-          this.enemyMomentum.applyCollisionImpulse(-rep.normal.x, -rep.normal.y, -rep.normal.z, 5.2);
-          this.enemyPosture = Math.min(this.enemyMaxPosture, this.enemyPosture + atk.postureDamage * 0.6);
-          this.enemyVis.hitReactDirection = Math.atan2(fwdX, fwdZ) - this.enemyVis.yaw;
-          this.enemyVis.hitImpactLevel = 1;
+          this.playerMomentum.applyCollisionImpulse(rep.normal.x, rep.normal.y, rep.normal.z, 5.4);
+          this.enemyMomentum.applyCollisionImpulse(-rep.normal.x, -rep.normal.y, -rep.normal.z, 5.4);
+          this.enemyPosture = Math.min(this.enemyMaxPosture, this.enemyPosture + atk.postureDamage * 0.65);
+          const localEnemyHitDir = wrapAngle(Math.atan2(fwdX, fwdZ) - this.enemyVis.yaw);
+          const localPlayerHitDir = wrapAngle(Math.atan2(-fwdX, -fwdZ) - this.playerVis.yaw);
+          this.enemyReaction.applyClash(localEnemyHitDir, false);
+          this.playerReaction.applyClash(localPlayerHitDir, false);
+          this.syncVisualReactions();
           this.showBanner('Blade Clash', 'Steel Deflected', 'gold', 700);
           this.callbacks.onClash?.(rep.point, false);
-          this.callbacks.onHitstop?.(0.048);
-          this.callbacks.onShake?.(0.22);
+          this.callbacks.onHitstop?.(0.052);
+          this.callbacks.onShake?.(0.24);
           this.attackExecutor.markEntityHit(hitKey);
         } else if (rep.type === CollisionType.ENEMY_BODY) {
           this.lastCollision = CollisionType.ENEMY_BODY;
           const isRiposte = atk.id === 'atk_riposte';
-          const impactTier: 1 | 2 | 3 =
-            atk.isHeavy || isRiposte || atk.baseDamage >= 26
-              ? 3
-              : atk.baseDamage >= 19
-                ? 2
-                : 1;
+          const impactTier = classifyPlayerAttackTier(atk.isHeavy, isRiposte, atk.baseDamage);
+          const profile = getEnemyReactionProfile(impactTier);
           const dmg = isRiposte ? atk.baseDamage : atk.baseDamage * (this.enemyVis.staggerTimer > 0 ? 1.25 : 1.0);
           this.enemyHp = Math.max(0, this.enemyHp - dmg);
           this.enemyPosture = Math.min(this.enemyMaxPosture, this.enemyPosture + atk.postureDamage);
-          this.enemyVis.hitFlash = 1.0;
 
-          // Technical-action hit reaction: light/medium/heavy impacts scale stun,
-          // recoil distance, hit-stop, and interrupt enemy attacks cleanly.
-          const enemyHitStun = impactTier === 3 ? 0.42 : impactTier === 2 ? 0.3 : 0.22;
-          this.enemyVis.staggerTimer = Math.max(this.enemyVis.staggerTimer, enemyHitStun);
-          this.enemyVis.hitReactDirection = Math.atan2(fwdX, fwdZ) - this.enemyVis.yaw;
-          this.enemyVis.hitImpactLevel = impactTier;
+          // Technical-action hit reaction driven by CombatReactionController
+          const localHitDir = wrapAngle(Math.atan2(fwdX, fwdZ) - this.enemyVis.yaw);
+          this.enemyReaction.applyHit(localHitDir, impactTier, profile.hitStunSec);
+          this.syncVisualReactions();
+
           if (this.aiActivePatternIdx >= 0) {
             this.aiActivePatternIdx = -1;
             this.enemyVis.phase = AttackPhase.IDLE;
@@ -598,30 +616,29 @@ export class CombatEngine {
           if (this.currentCombo > this.maxCombo) this.maxCombo = this.currentCombo;
           this.score += Math.round(dmg * 10);
 
-          this.playerMomentum.applyCollisionImpulse(-fwdX, 0.1, -fwdZ, impactTier === 3 ? 3.8 : impactTier === 2 ? 2.6 : 1.9);
-          this.enemyMomentum.applyCollisionImpulse(fwdX, 0.15, fwdZ, impactTier === 3 ? 5.2 : impactTier === 2 ? 4.0 : 3.0);
-          const bodyRecoil = impactTier === 3 ? 0.22 : impactTier === 2 ? 0.12 : 0.075;
-          this.enemyVis.position.x += fwdX * bodyRecoil;
-          this.enemyVis.position.z += fwdZ * bodyRecoil;
+          this.playerMomentum.applyCollisionImpulse(-fwdX, 0.1, -fwdZ, profile.attackerRecoilImpulse);
+          this.enemyMomentum.applyCollisionImpulse(fwdX, 0.15, fwdZ, profile.momentumImpulse);
+          this.enemyVis.position.x += fwdX * profile.bodyRecoilMeters;
+          this.enemyVis.position.z += fwdZ * profile.bodyRecoilMeters;
           this.collision.clampToArena(this.enemyVis.position, 1.0);
 
           this.callbacks.onHitImpact?.(rep.point, impactTier === 3, true);
-          this.callbacks.onHitstop?.(impactTier === 3 ? 0.072 : impactTier === 2 ? 0.046 : 0.032);
-          this.callbacks.onShake?.(impactTier === 3 ? 0.32 : impactTier === 2 ? 0.2 : 0.13);
+          this.callbacks.onHitstop?.(profile.hitstopSec);
+          this.callbacks.onShake?.(profile.cameraShake);
           this.attackExecutor.markEntityHit(hitKey);
 
           // Check posture break
           if (this.enemyPosture >= this.enemyMaxPosture) {
             this.enemyPosture = 0;
-            this.enemyVis.staggerTimer = 2.0;
-            this.enemyVis.hitImpactLevel = 3;
+            this.enemyReaction.applyHit(localHitDir, 3, 2.0);
+            this.syncVisualReactions();
             this.enemyRiposteTimer = 2.0;
             this.aiActivePatternIdx = -1;
             this.enemyVis.phase = AttackPhase.IDLE;
             this.enemyVis.isSwinging = false;
             this.showBanner('Guard Break', 'Press E for Riposte', 'lapis', 1300);
             this.callbacks.onGuardBreak?.(true);
-            this.callbacks.onHitstop?.(0.085);
+            this.callbacks.onHitstop?.(0.088);
           }
 
           // Training mode refills enemy HP cleanly when defeated
@@ -640,20 +657,35 @@ export class CombatEngine {
     }
   }
 
+  private syncVisualReactions(): void {
+    this.playerVis.staggerTimer = this.playerReaction.staggerTimer;
+    this.playerVis.hitReactDirection = this.playerReaction.hitReactDirection;
+    this.playerVis.hitImpactLevel = this.playerReaction.hitImpactLevel;
+    this.playerVis.blockRecoilTimer = this.playerReaction.blockRecoilTimer;
+    this.playerVis.clashRecoilTimer = this.playerReaction.clashRecoilTimer;
+    this.playerVis.hitFlash = this.playerReaction.hitFlash;
+    this.playerVis.guardFlash = this.playerReaction.guardFlash;
+
+    this.enemyVis.staggerTimer = this.enemyReaction.staggerTimer;
+    this.enemyVis.hitReactDirection = this.enemyReaction.hitReactDirection;
+    this.enemyVis.hitImpactLevel = this.enemyReaction.hitImpactLevel;
+    this.enemyVis.clashRecoilTimer = this.enemyReaction.clashRecoilTimer;
+    this.enemyVis.hitFlash = this.enemyReaction.hitFlash;
+  }
+
   private updateEnemyAI(dt: number, distToPlayer: number, nowMs: number): void {
     const e = this.enemyVis;
-    const toPx = this.playerVis.position.x - e.position.x;
-    const toPz = this.playerVis.position.z - e.position.z;
-    const targetYaw = Math.atan2(toPx, toPz);
-    let yd = targetYaw - e.yaw;
-    while (yd > Math.PI) yd -= Math.PI * 2;
-    while (yd < -Math.PI) yd += Math.PI * 2;
-    e.yaw += yd * (1 - Math.exp(-6.5 * dt));
+    // Authoritative enemy opponent-facing (permanent combat stance!)
+    e.yaw = this.enemyFacing.update(
+      e.position.x,
+      e.position.z,
+      this.playerVis.position.x,
+      this.playerVis.position.z,
+      dt,
+      true,
+    );
 
-    const fwdX = Math.sin(e.yaw);
-    const fwdZ = Math.cos(e.yaw);
-    const rightX = -Math.cos(e.yaw);
-    const rightZ = Math.sin(e.yaw);
+    const { fwdX, fwdZ, rightX, rightZ } = this.enemyFacing.basis;
 
     if (e.staggerTimer > 0) {
       e.phase = AttackPhase.IDLE;
@@ -716,39 +748,43 @@ export class CombatEngine {
             (this.playerVis.position.z + e.position.z) * 0.5,
           );
 
+          const localPlayerHitDir = wrapAngle(Math.atan2(fwdX, fwdZ) - this.playerVis.yaw);
+          const localEnemyHitDir = wrapAngle(Math.atan2(-fwdX, -fwdZ) - e.yaw);
+
           if (ev.outcome === DefenseOutcome.PERFECT_PARRY) {
             this.parriesLanded++;
             this.score += 180;
             this.playerStamina = Math.max(0, this.playerStamina - ev.staminaCost);
-            this.playerVis.guardFlash = 1.0;
+            this.playerReaction.applyClash(localPlayerHitDir, true);
             this.enemyPosture = Math.min(this.enemyMaxPosture, this.enemyPosture + ev.enemyPostureDamage);
             this.enemyMomentum.applyCollisionImpulse(-fwdX, 0.4, -fwdZ, ev.reboundStrength);
-            this.enemyVis.staggerTimer = 1.85;
+            this.enemyReaction.applyHit(localEnemyHitDir, 3, 1.85);
+            this.syncVisualReactions();
             this.enemyRiposteTimer = 1.85;
             this.aiActivePatternIdx = -1;
             e.isSwinging = false;
             this.showBanner('Perfect Parry', 'Riposte Open (Press E)', 'lapis', 1200);
             this.callbacks.onClash?.(contactPt, true);
-            this.callbacks.onHitstop?.(0.075);
-            this.callbacks.onShake?.(0.28);
+            this.callbacks.onHitstop?.(0.082);
+            this.callbacks.onShake?.(0.3);
             return;
           } else if (ev.outcome === DefenseOutcome.WEAPON_DEFLECTION) {
             this.playerStamina = Math.max(0, this.playerStamina - ev.staminaCost);
-            this.playerVis.guardFlash = 0.8;
+            this.playerReaction.applyClash(localPlayerHitDir, false);
+            this.enemyReaction.applyClash(localEnemyHitDir, false);
+            this.syncVisualReactions();
             this.enemyPosture = Math.min(this.enemyMaxPosture, this.enemyPosture + ev.enemyPostureDamage);
             this.enemyMomentum.applyCollisionImpulse(-fwdX, 0.25, -fwdZ, ev.reboundStrength);
             this.showBanner('Deflected', 'Clean Directional Guard', 'gold', 750);
             this.callbacks.onClash?.(contactPt, false);
-            this.callbacks.onHitstop?.(0.045);
-            this.callbacks.onShake?.(0.16);
+            this.callbacks.onHitstop?.(0.048);
+            this.callbacks.onShake?.(0.18);
           } else if (ev.outcome === DefenseOutcome.NORMAL_BLOCK) {
             this.playerStamina = Math.max(0, this.playerStamina - ev.staminaCost);
             this.playerPosture = Math.min(this.playerMaxPosture, this.playerPosture + ev.playerPostureCost);
             this.playerHp = Math.max(1, this.playerHp - pat.damage * ev.hpDamageMult);
-            this.playerVis.guardFlash = 0.55;
-            // Keep active guard stance up while triggering a braced physical block recoil
-            this.playerVis.blockRecoilTimer = Math.max(this.playerVis.blockRecoilTimer, 0.18);
-            this.playerVis.hitReactDirection = Math.atan2(fwdX, fwdZ) - this.playerVis.yaw;
+            this.playerReaction.applyBlock(localPlayerHitDir, 0.18, 0.58);
+            this.syncVisualReactions();
             this.playerVis.position.x += fwdX * 0.06;
             this.playerVis.position.z += fwdZ * 0.06;
             this.collision.clampToArena(this.playerVis.position, 1.0);
@@ -758,9 +794,8 @@ export class CombatEngine {
           } else if (ev.outcome === DefenseOutcome.GUARD_BREAK) {
             this.playerStamina = 0;
             this.playerPosture = 0;
-            this.playerVis.staggerTimer = 0.78;
-            this.playerVis.hitReactDirection = Math.atan2(fwdX, fwdZ) - this.playerVis.yaw;
-            this.playerVis.hitImpactLevel = 3;
+            this.playerReaction.applyHit(localPlayerHitDir, 3, 0.78);
+            this.syncVisualReactions();
             this.playerVis.position.x += fwdX * 0.22;
             this.playerVis.position.z += fwdZ * 0.22;
             this.collision.clampToArena(this.playerVis.position, 1.0);
@@ -771,10 +806,9 @@ export class CombatEngine {
             this.currentCombo = 0;
             const dmg = this.mode === 'training' ? pat.damage * 0.2 : pat.damage * ev.hpDamageMult;
             this.playerHp = Math.max(0, this.playerHp - dmg);
-            this.playerVis.hitFlash = 1.0;
             this.showBanner('Guard Broken', 'Out of Stamina', 'crimson', 1000);
             this.callbacks.onGuardBreak?.(false);
-            this.callbacks.onHitstop?.(0.085);
+            this.callbacks.onHitstop?.(0.088);
             this.callbacks.onHitImpact?.(contactPt, true, false);
             this.callbacks.onShake?.(0.32);
           } else {
@@ -783,16 +817,12 @@ export class CombatEngine {
             const dmg = this.mode === 'training' ? pat.damage * 0.25 : pat.damage * ev.hpDamageMult;
             this.playerHp = Math.max(0, this.playerHp - dmg);
             this.playerPosture = Math.min(this.playerMaxPosture, this.playerPosture + ev.playerPostureCost);
-            this.playerVis.hitFlash = 1.0;
-            // Clean body hits interrupt free-blade control and active attacks with tiered stun.
-            const impactTier: 1 | 2 | 3 = pat.damage >= 18 ? 3 : pat.damage >= 16 ? 2 : 1;
-            const playerHitStun = impactTier === 3 ? 0.52 : impactTier === 2 ? 0.4 : 0.32;
-            this.playerVis.staggerTimer = Math.max(this.playerVis.staggerTimer, playerHitStun);
-            this.playerVis.hitReactDirection = Math.atan2(fwdX, fwdZ) - this.playerVis.yaw;
-            this.playerVis.hitImpactLevel = impactTier;
-            const bodyRecoil = impactTier === 3 ? 0.19 : impactTier === 2 ? 0.12 : 0.085;
-            this.playerVis.position.x += fwdX * bodyRecoil;
-            this.playerVis.position.z += fwdZ * bodyRecoil;
+            const impactTier = classifyEnemyAttackTier(pat.damage);
+            const profile = getPlayerReactionProfile(impactTier);
+            this.playerReaction.applyHit(localPlayerHitDir, impactTier, profile.hitStunSec);
+            this.syncVisualReactions();
+            this.playerVis.position.x += fwdX * profile.bodyRecoilMeters;
+            this.playerVis.position.z += fwdZ * profile.bodyRecoilMeters;
             this.collision.clampToArena(this.playerVis.position, 1.0);
             if (this.attackExecutor.phase !== AttackPhase.IDLE) {
               this.attackExecutor.cancel();
@@ -802,8 +832,8 @@ export class CombatEngine {
               this.showBanner('Guard Bypassed', `Need ${pat.dir} Guard`, 'crimson', 950);
             }
             this.callbacks.onHitImpact?.(contactPt, impactTier === 3, false);
-            this.callbacks.onHitstop?.(impactTier === 3 ? 0.075 : impactTier === 2 ? 0.055 : 0.042);
-            this.callbacks.onShake?.(impactTier === 3 ? 0.28 : 0.2);
+            this.callbacks.onHitstop?.(profile.hitstopSec);
+            this.callbacks.onShake?.(profile.cameraShake);
           }
 
           if (this.mode === 'duel' && this.playerHp <= 0) {
@@ -831,20 +861,37 @@ export class CombatEngine {
       return;
     }
 
-    // Circling / closing footwork when idle
-    const desiredRange = 2.08;
+    // Tactical duel footwork: strafing, retreating when pressured, closing gaps
+    this.aiStrafeTimer -= dt;
+    if (this.aiStrafeTimer <= 0) {
+      this.aiStrafeDir = Math.random() > 0.5 ? 1 : -1;
+      this.aiStrafeTimer = 1.2 + Math.random() * 1.4;
+    }
+    if (this.aiEvadeTimer > 0) this.aiEvadeTimer = Math.max(0, this.aiEvadeTimer - dt);
+
+    // React defensively if player commits a heavy swing right in front of enemy
+    const playerAttackingClose =
+      this.mode === 'duel' &&
+      this.attackExecutor.phase === AttackPhase.WIND_UP &&
+      distToPlayer < 2.6 &&
+      this.aiEvadeTimer <= 0;
+    if (playerAttackingClose && Math.random() < 0.025) {
+      this.aiEvadeTimer = 0.55;
+      this.aiStrafeDir *= -1;
+    }
+
+    const desiredRange = this.aiEvadeTimer > 0 ? 2.75 : 2.12;
     let vx = 0;
     let vz = 0;
-    const strafeDir = Math.sin(this.elapsedSec * 0.7) > 0 ? 1 : -1;
-    if (distToPlayer > desiredRange + 0.35) {
-      vx = fwdX * 2.1 + rightX * strafeDir * 0.65;
-      vz = fwdZ * 2.1 + rightZ * strafeDir * 0.65;
-    } else if (distToPlayer < desiredRange - 0.35) {
-      vx = -fwdX * 1.4 + rightX * strafeDir * 0.9;
-      vz = -fwdZ * 1.4 + rightZ * strafeDir * 0.9;
+    if (distToPlayer > desiredRange + 0.32) {
+      vx = fwdX * 2.25 + rightX * this.aiStrafeDir * 0.72;
+      vz = fwdZ * 2.25 + rightZ * this.aiStrafeDir * 0.72;
+    } else if (distToPlayer < desiredRange - 0.32) {
+      vx = -fwdX * (this.aiEvadeTimer > 0 ? 2.15 : 1.45) + rightX * this.aiStrafeDir * 1.05;
+      vz = -fwdZ * (this.aiEvadeTimer > 0 ? 2.15 : 1.45) + rightZ * this.aiStrafeDir * 1.05;
     } else {
-      vx = rightX * strafeDir * 1.25;
-      vz = rightZ * strafeDir * 1.25;
+      vx = rightX * this.aiStrafeDir * 1.38;
+      vz = rightZ * this.aiStrafeDir * 1.38;
     }
 
     e.position.x += vx * dt;
@@ -854,11 +901,22 @@ export class CombatEngine {
     this.enemySword.setTargetFromFreeBlade(Math.sin(this.elapsedSec * 1.8) * 0.22, 0.18, 0);
     this.enemySword.update(dt, false, false);
 
-    // Initiate attack in duel mode (in training mode, spar gently only when close and on slow cadence)
-    this.aiDecisionTimer -= dt;
-    if (this.aiDecisionTimer <= 0 && distToPlayer <= 2.95) {
+    // Recognize player vulnerability (recovery, stagger, or very low stamina) with fair telegraphed follow-up
+    const playerVulnerable =
+      this.playerVis.staggerTimer > 0 ||
+      this.attackExecutor.phase === AttackPhase.RECOVERY ||
+      this.playerStamina < 16;
+
+    const decisionDrain = playerVulnerable && this.mode === 'duel' ? dt * 1.65 : dt;
+    this.aiDecisionTimer -= decisionDrain;
+    if (this.aiDecisionTimer <= 0 && distToPlayer <= 3.0) {
       if (this.mode === 'duel') {
-        this.aiActivePatternIdx = Math.floor(Math.random() * ENEMY_ATTACK_PATTERNS.length);
+        // Favor readable mix of strikes; occasionally punish openings with overhead or thrust
+        if (playerVulnerable && Math.random() < 0.55) {
+          this.aiActivePatternIdx = Math.random() < 0.5 ? 2 : 4; // HIGH or THRUST
+        } else {
+          this.aiActivePatternIdx = Math.floor(Math.random() * ENEMY_ATTACK_PATTERNS.length);
+        }
         this.aiAttackElapsed = 0;
         this.aiDidHitPlayer = false;
         e.attackDir = ENEMY_ATTACK_PATTERNS[this.aiActivePatternIdx].dir;

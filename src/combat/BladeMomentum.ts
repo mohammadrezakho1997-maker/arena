@@ -76,9 +76,9 @@ export class BladeMomentum {
     const clampedDt = Math.max(0.001, Math.min(dt, 0.05));
     const effectiveMass = isCommittedHeavy ? c.mass * 1.65 : c.mass;
 
-    // Linear spring-damper acceleration
-    const stiffness = isCommittedHeavy ? 62 : 95;
-    const dampingRatio = followThroughActive ? c.recoveryDamping * 0.68 : c.recoveryDamping * 1.25;
+    // Linear spring-damper acceleration (crisp free-blade tracking, heavy committed inertia)
+    const stiffness = isCommittedHeavy ? 62 : 132;
+    const dampingRatio = followThroughActive ? c.recoveryDamping * 0.72 : c.recoveryDamping * 1.42;
 
     let ax = (targetX + this.recoilX - curX) * stiffness - this.vx * dampingRatio;
     let ay = (targetY + this.recoilY - curY) * stiffness - this.vy * dampingRatio;
@@ -101,7 +101,7 @@ export class BladeMomentum {
     this.vz += az * invM * clampedDt;
 
     // Clamp max physical speed so sword never teleports
-    const maxLinSpeed = isCommittedHeavy ? 14.0 : 11.5;
+    const maxLinSpeed = isCommittedHeavy ? 14.0 : 12.5;
     this.speed = Math.hypot(this.vx, this.vy, this.vz);
     if (this.speed > maxLinSpeed) {
       const s = maxLinSpeed / this.speed;
@@ -112,8 +112,8 @@ export class BladeMomentum {
     }
 
     // Angular spring-damper
-    const angStiff = 78 / c.angularInertia;
-    const angDamp = 10.5;
+    const angStiff = 96 / c.angularInertia;
+    const angDamp = 12.0;
     this.angVx += ((tgtPitch - curPitch) * angStiff - this.angVx * angDamp) * clampedDt;
     this.angVy += ((tgtYaw - curYaw) * angStiff - this.angVy * angDamp) * clampedDt;
     this.angVz += ((tgtRoll - curRoll) * angStiff - this.angVz * angDamp) * clampedDt;

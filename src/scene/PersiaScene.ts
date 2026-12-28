@@ -2,7 +2,12 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { CombatAudio } from '../audio/CombatAudio';
 import { CombatEngine } from '../combat/CombatEngine';
-import { DebugSnapshot, GestureThresholds, GuardMode } from '../combat/types';
+import { DebugSnapshot, DefenseOutcome, GestureThresholds, GuardMode } from '../combat/types';
+import {
+  CharacterModelLoader,
+  DEFAULT_OPPONENT_DESATURATION,
+  GLBInspectionReport,
+} from './CharacterModelLoader';
 import { buildPersepolisArena, PersepolisArenaHandle } from './PersepolisArena';
 import { ArenaTextures, createArenaTextures } from './textures';
 import { WarriorRig } from './WarriorRig';
@@ -51,6 +56,9 @@ export class PersiaScene {
   private readonly arena: PersepolisArenaHandle;
   private readonly playerRig: WarriorRig;
   private readonly enemyRig: WarriorRig;
+  private readonly modelLoader = new CharacterModelLoader();
+  public modelInspectionReport: GLBInspectionReport | null = null;
+  public modelLoadError: string | null = null;
 
   public readonly engine = new CombatEngine();
   public readonly audio = new CombatAudio();
@@ -81,6 +89,8 @@ export class PersiaScene {
   private readonly camLookAt = new THREE.Vector3(0, 1.35, 0);
   private readonly _curLookAt = new THREE.Vector3(0, 1.35, 0);
   private readonly _tmpV = new THREE.Vector3();
+  private readonly prevEnemyPos = new THREE.Vector3();
+  private enemyPosInit = false;
 
   private lastHudPushMs = 0;
   private onSnapshot: (snap: DebugSnapshot) => void;
@@ -188,6 +198,9 @@ export class PersiaScene {
     );
     this.scene.add(this.enemyRig.root, this.enemyRig.trailMesh);
 
+    // Asynchronously load primary rigged /untitled-rig-gltf.glb (fallback: /arenasoldier.glb -> procedural rigs)
+    this.loadCustomCharacters();
+
     // ─── 3D DEBUG GIZMOS (Target Orb + Constrained Reach Box) ────────────
     this.targetOrb = new THREE.Mesh(
       new THREE.SphereGeometry(0.085, 12, 10),
@@ -198,7 +211,7 @@ export class PersiaScene {
       boxGeo,
       new THREE.LineBasicMaterial({ color: 0xd8a64a, transparent: true, opacity: 0.45 }),
     );
-    this.reachCage.position.set(0.1, 1.2, 0.66);
+    this.reachCage.position.set(-0.1, 1.2, 0.66);
     this.gizmoGroup.add(this.targetOrb, this.reachCage);
     this.gizmoGroup.visible = false;
     this.scene.add(this.gizmoGroup);
@@ -427,20 +440,24 @@ export class PersiaScene {
       this.camTargetPos.set(Math.sin(t + 0.5) * radius, 4.1 + Math.sin(t * 1.4) * 0.4, Math.cos(t + 0.5) * radius * 0.85);
       this.camLookAt.set(0, 1.85, -3.5);
     } else {
-      // Dynamic over-the-shoulder duel framing keeping both warriors & Apadana in shot
+      // Dynamic lock-on duel framing keeping both warriors & Apadana clearly in shot,
+      // adjusting smoothly during close-quarters combat without fighting character facing.
       const midX = (pv.position.x + ev.position.x) * 0.5;
       const midZ = (pv.position.z + ev.position.z) * 0.5;
+      const pairDist = Math.hypot(ev.position.x - pv.position.x, ev.position.z - pv.position.z);
       const backX = -Math.sin(pv.yaw);
       const backZ = -Math.cos(pv.yaw);
       const sideX = Math.cos(pv.yaw);
       const sideZ = -Math.sin(pv.yaw);
+      const camBack = THREE.MathUtils.clamp(3.9 + pairDist * 0.24, 4.15, 5.6);
+      const camHeight = THREE.MathUtils.clamp(2.35 + pairDist * 0.08, 2.45, 2.95);
 
       this.camTargetPos.set(
-        pv.position.x + backX * 4.4 + sideX * 0.9,
-        2.55,
-        pv.position.z + backZ * 4.4 + sideZ * 0.9,
+        pv.position.x + backX * camBack + sideX * 0.95,
+        camHeight,
+        pv.position.z + backZ * camBack + sideZ * 0.95,
       );
-      this.camLookAt.set(midX, 1.38, midZ);
+      this.camLookAt.set(midX, 1.28, midZ);
     }
 
     const alpha = 1 - Math.exp(-7.5 * dt);
@@ -492,6 +509,22 @@ export class PersiaScene {
     const pv = this.engine.playerVis;
     const ev = this.engine.enemyVis;
 
+    // Derive enemy local directional movement (+X right, +Y forward) relative to opponent-facing frame
+    let enemyMoveX = 0;
+    let enemyMoveY = 0;
+    if (this.enemyPosInit && simDt > 0.0005) {
+      const dx = (ev.position.x - this.prevEnemyPos.x) / simDt;
+      const dz = (ev.position.z - this.prevEnemyPos.z) / simDt;
+      const fwdX = Math.sin(ev.yaw);
+      const fwdZ = Math.cos(ev.yaw);
+      const rightX = -Math.cos(ev.yaw);
+      const rightZ = Math.sin(ev.yaw);
+      enemyMoveY = THREE.MathUtils.clamp((dx * fwdX + dz * fwdZ) / 2.4, -1, 1);
+      enemyMoveX = THREE.MathUtils.clamp((dx * rightX + dz * rightZ) / 2.4, -1, 1);
+    }
+    this.prevEnemyPos.copy(ev.position);
+    this.enemyPosInit = true;
+
     this.playerRig.sync(
       pv.position,
       pv.yaw,
@@ -508,6 +541,7 @@ export class PersiaScene {
       ev.phase,
       simDt,
       {
+        attackId: this.engine.attackExecutor.activeAttack?.id,
         attackGesture: this.engine.attackExecutor.activeAttack?.gesture,
         attackPhase: this.engine.attackExecutor.phase,
         attackProgress: this.engine.attackExecutor.progress,
@@ -515,6 +549,13 @@ export class PersiaScene {
         hitReactDirection: pv.hitReactDirection,
         hitImpactLevel: pv.hitImpactLevel,
         blockRecoilTimer: pv.blockRecoilTimer,
+        clashRecoilTimer: pv.clashRecoilTimer,
+        moveX: this.engine.sampler.state.moveX,
+        moveY: this.engine.sampler.state.moveY,
+        ikPose: pv.swordController.ikPose,
+        isParry: pv.guardFlash > 0.72,
+        isGuardBreak:
+          this.engine.lastDefenseOutcome === DefenseOutcome.GUARD_BREAK && pv.staggerTimer > 0,
       },
     );
 
@@ -540,6 +581,11 @@ export class PersiaScene {
         staggerTimer: ev.staggerTimer,
         hitReactDirection: ev.hitReactDirection,
         hitImpactLevel: ev.hitImpactLevel,
+        clashRecoilTimer: ev.clashRecoilTimer,
+        moveX: enemyMoveX,
+        moveY: enemyMoveY,
+        ikPose: ev.swordController.ikPose,
+        isGuardBreak: this.engine.enemyPosture === 0 && ev.staggerTimer > 0.9,
       },
     );
 
@@ -548,8 +594,9 @@ export class PersiaScene {
     if (this.gizmoGroup.visible) {
       this.gizmoGroup.position.copy(pv.position);
       this.gizmoGroup.rotation.y = pv.yaw;
+      // Convert combat target space (+X right) -> Three.js character space (-X right)
       this.targetOrb.position.set(
-        pv.swordController.targetX,
+        -pv.swordController.targetX,
         pv.swordController.targetY,
         pv.swordController.targetZ,
       );
@@ -613,6 +660,69 @@ export class PersiaScene {
     this.engine.updateThresholds(partial);
   }
 
+  private loadCustomCharacters(): void {
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const attachAsset = (asset: import('./CharacterModelLoader').LoadedCharacterAsset) => {
+      if (this.disposed) return;
+      this.modelInspectionReport = asset.report;
+      this.modelLoadError = null;
+      console.info('[Project Persia] Custom GLB loaded & inspected:', asset.report);
+      console.info(
+        '[Project Persia] Skeleton & Clip Summary:',
+        {
+          url: asset.report.url,
+          rigMode: asset.report.rigMode,
+          meshes: `${asset.report.meshCount} (${asset.report.skinnedMeshCount} skinned)`,
+          bones: asset.report.boneCount,
+          zeroWeightVertices: asset.report.zeroWeightVertices,
+          mappedBones: asset.report.mappedBones,
+          missingCoreBones: asset.report.missingCoreBones,
+          weaponAttachment: asset.report.weaponAttachment,
+          weaponWeightSummary: asset.report.weaponWeightSummary,
+          clips: asset.report.animationDetails,
+        },
+      );
+
+      const playerInstance = this.modelLoader.createInstance(asset, {
+        targetHeight: 1.85,
+        desaturation: 0.0, // Original player materials & colors preserved
+        castShadow: !this.isSoftwareGl,
+        receiveShadow: true,
+      });
+      const enemyInstance = this.modelLoader.createInstance(asset, {
+        targetHeight: 1.85,
+        desaturation: DEFAULT_OPPONENT_DESATURATION, // ~22% reduced saturation, independent material
+        castShadow: !this.isSoftwareGl,
+        receiveShadow: true,
+      });
+
+      this.playerRig.attachCustomCharacter(playerInstance);
+      this.enemyRig.attachCustomCharacter(enemyInstance);
+    };
+
+    const loadChain = async () => {
+      const candidates = ['/arenasoldier-animated.glb', '/untitled-rig-gltf.glb', '/arenasoldier.glb'];
+      const errors: string[] = [];
+      for (const url of candidates) {
+        try {
+          const asset = await this.modelLoader.load(url, maxAniso);
+          if (this.disposed) return;
+          attachAsset(asset);
+          return;
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
+          errors.push(`${url}: ${msg}`);
+          console.warn(`[Project Persia] Failed to load ${url}, trying next fallback:`, msg);
+        }
+      }
+      if (!this.disposed) {
+        this.modelLoadError = errors.join(' | ');
+        console.warn('[Project Persia] All GLB candidates failed, using procedural fallback rigs.');
+      }
+    };
+    void loadChain();
+  }
+
   public dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
@@ -624,6 +734,7 @@ export class PersiaScene {
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
     this.playerRig.dispose();
     this.enemyRig.dispose();
+    this.modelLoader.disposeAll();
     this.arena.dispose();
     this.textures.dispose();
     this.sparkGeo.dispose();

@@ -113,7 +113,6 @@ export class SwordMovementController {
   /** Set target from Free Blade Right Stick input (continuous 3D control). */
   public setTargetFromFreeBlade(stickX: number, stickY: number, stickVel: number): void {
     const c = this.config;
-    const mag = Math.hypot(stickX, stickY);
     const sens = c.sensitivity;
 
     // Subtle idle poised guard position when stick is neutral
@@ -121,24 +120,24 @@ export class SwordMovementController {
     const restY = 1.22;
     const restZ = c.baseZ;
 
-    // Map stick horizontally -> lateral X, vertically -> height Y,
-    // plus push forward Z proportional to upward/forward push + velocity
-    const desiredX = restX + stickX * 0.78 * sens;
-    const desiredY = restY + stickY * 0.58 * sens;
-    const forwardBonus = Math.max(0, stickY) * 0.32 + Math.min(0.22, stickVel * 0.04);
-    const retractPenalty = Math.max(0, -stickY) * 0.14;
-    const desiredZ = restZ + (forwardBonus - retractPenalty) * sens + mag * 0.08;
+    // Map stick horizontally -> viewer/combat lateral X (+X = RIGHT, -X = LEFT),
+    // vertically -> height Y (+Y = UP, -Y = DOWN), and depth Z (pull back retracts, push forward extends)
+    const desiredX = restX + stickX * 0.86 * sens;
+    const desiredY = restY + stickY * 0.64 * sens;
+    const forwardBonus = Math.max(0, stickY) * 0.38 + Math.min(0.24, stickVel * 0.045);
+    const retractPenalty = Math.max(0, -stickY) * 0.28;
+    const desiredZ = restZ + (forwardBonus - retractPenalty) * sens + Math.abs(stickX) * 0.06;
 
     const [cx, cy, cz] = this.clampTarget(desiredX, desiredY, desiredZ);
     this.targetX = cx;
     this.targetY = cy;
     this.targetZ = cz;
 
-    // Natural wrist orientation angled along sword direction
+    // Natural wrist orientation angled directly along joystick direction
     const maxW = THREE.MathUtils.degToRad(c.wristLimitDeg);
-    this.targetWristPitch = THREE.MathUtils.clamp(stickY * 0.55 - forwardBonus * 0.5, -maxW, maxW);
-    this.targetWristYaw = THREE.MathUtils.clamp(-stickX * 0.65, -maxW, maxW);
-    this.targetWristRoll = THREE.MathUtils.clamp(stickX * 0.85, -maxW, maxW);
+    this.targetWristPitch = THREE.MathUtils.clamp(stickY * 0.62 - forwardBonus * 0.42, -maxW, maxW);
+    this.targetWristYaw = THREE.MathUtils.clamp(-stickX * 0.72, -maxW, maxW);
+    this.targetWristRoll = THREE.MathUtils.clamp(stickX * 0.78, -maxW, maxW);
   }
 
   /** Set target for active LT Defensive Guard posture (directional & circular deflection). */

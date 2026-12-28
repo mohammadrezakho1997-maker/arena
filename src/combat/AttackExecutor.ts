@@ -159,11 +159,13 @@ export class AttackExecutor {
     this.progress = t;
 
     const [pPrep, pWind, pExec, pActive, pFollow] = atk.phaseRatios;
-    const c1 = pPrep;
-    const c2 = c1 + pWind;
-    const c3 = c2 + pExec;
-    const c4 = c3 + pActive;
-    const c5 = c4 + pFollow;
+    const c1 = pPrep;                      // 1. Anticipation (PREPARATION)
+    const c2 = c1 + pWind;                 // 2. Wind-up (WIND_UP)
+    const c3 = c2 + pExec;                 // 3. Acceleration (EXECUTION)
+    const c4 = c3 + pActive * 0.72;        // 4. Active Strike (ACTIVE_HIT)
+    const c4Impact = c3 + pActive;         // 5. Impact (IMPACT)
+    const c5 = c4Impact + pFollow;         // 6. Follow-through (FOLLOW_THROUGH)
+                                           // 7. Recovery (RECOVERY)
 
     let phase = AttackPhase.RECOVERY;
     let phaseAuth = 0.4;
@@ -172,23 +174,27 @@ export class AttackExecutor {
     if (t < c1) {
       phase = AttackPhase.PREPARATION;
       phaseAuth = Math.min(0.85, atk.redirectAuthority + 0.35);
-      lunge = 0.35;
+      lunge = 0.3;
     } else if (t < c2) {
       phase = AttackPhase.WIND_UP;
       phaseAuth = atk.redirectAuthority;
-      lunge = -0.25; // slight coil back
+      lunge = -0.35; // deliberate coil back onto rear foot
     } else if (t < c3) {
       phase = AttackPhase.EXECUTION;
-      phaseAuth = atk.redirectAuthority * 0.4;
-      lunge = atk.isHeavy ? 2.8 : 2.1;
+      phaseAuth = atk.redirectAuthority * 0.35;
+      lunge = atk.isHeavy ? 3.1 : 2.3;
     } else if (t < c4) {
       phase = AttackPhase.ACTIVE_HIT;
-      phaseAuth = atk.redirectAuthority * 0.25;
-      lunge = atk.direction === 'THRUST' ? 3.2 : 1.8;
+      phaseAuth = atk.redirectAuthority * 0.2;
+      lunge = atk.direction === 'THRUST' ? 3.5 : 1.9;
+    } else if (t < c4Impact) {
+      phase = AttackPhase.IMPACT;
+      phaseAuth = atk.redirectAuthority * 0.1;
+      lunge = atk.direction === 'THRUST' ? 1.4 : 0.85;
     } else if (t < c5) {
       phase = AttackPhase.FOLLOW_THROUGH;
-      phaseAuth = atk.redirectAuthority * 0.5;
-      lunge = 0.6;
+      phaseAuth = atk.redirectAuthority * 0.45;
+      lunge = 0.55;
     } else {
       phase = AttackPhase.RECOVERY;
       phaseAuth = 0.7;
@@ -203,10 +209,15 @@ export class AttackExecutor {
     this.pose.y += freeStickY * 0.2 * phaseAuth;
     this.pose.phase = phase;
     this.pose.progress = t;
-    this.pose.isActiveHit = phase === AttackPhase.ACTIVE_HIT || phase === AttackPhase.EXECUTION;
+    this.pose.isActiveHit =
+      phase === AttackPhase.ACTIVE_HIT ||
+      phase === AttackPhase.EXECUTION ||
+      phase === AttackPhase.IMPACT;
     this.pose.isCommittedHeavy =
       atk.isHeavy &&
-      (phase === AttackPhase.EXECUTION || phase === AttackPhase.ACTIVE_HIT);
+      (phase === AttackPhase.EXECUTION ||
+        phase === AttackPhase.ACTIVE_HIT ||
+        phase === AttackPhase.IMPACT);
     this.pose.redirectAuthority = phaseAuth;
     this.pose.lungeSpeed = lunge;
 

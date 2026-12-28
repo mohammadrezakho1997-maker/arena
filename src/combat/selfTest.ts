@@ -1,6 +1,12 @@
 import { AttackExecutor } from './AttackExecutor';
 import { BladeMomentum } from './BladeMomentum';
+import { CombatFacingController, wrapAngle } from './CombatFacingController';
 import { CombatIntentResolver } from './CombatIntentResolver';
+import {
+  classifyPlayerAttackTier,
+  CombatReactionController,
+  getEnemyReactionProfile,
+} from './CombatReactionController';
 import { DefensiveSystem } from './DefensiveSystem';
 import { InputSampler } from './InputSampler';
 import { SwordGestureRecognizer } from './SwordGestureRecognizer';
@@ -292,6 +298,98 @@ export function runCombatSelfTests(): TestCaseResult[] {
       name: 'Single-hit & single-gesture deduplication',
       passed: duplicate && !retrigger,
       detail: duplicate && !retrigger ? 'Duplicate hit and re-trigger blocked' : 'Deduplication error',
+    });
+  }
+
+  // 13. Permanent opponent-facing keeps facing enemy while strafing/retreating
+  {
+    const facing = new CombatFacingController(Math.PI);
+    // Player at (0, 2.75), enemy at (0, -2.55): facing should stay ~PI (-Z)
+    let x = 0;
+    let z = 2.75;
+    const out = { x: 0, z: 0 };
+    for (let i = 0; i < 30; i++) {
+      facing.update(x, z, 0, -2.55, 0.016, true);
+      // Strafe left (-1) and retreat (-1)
+      facing.computeMovementVelocity(-1, -1, 4.0, out);
+      x += out.x * 0.016;
+      z += out.z * 0.016;
+    }
+    const desired = Math.atan2(0 - x, -2.55 - z);
+    const err = Math.abs(wrapAngle(desired - facing.yaw));
+    const movedBackAndLeft = x < -0.5 && z > 3.2;
+    results.push({
+      name: 'Permanent opponent-facing during strafe & retreat',
+      passed: movedBackAndLeft && err < 0.08,
+      detail: `pos=(${x.toFixed(2)},${z.toFixed(2)}) yawErr=${err.toFixed(3)}rad`,
+    });
+  }
+
+  // 14. Close-distance facing deadzone prevents 180° flips
+  {
+    const facing = new CombatFacingController(Math.PI);
+    const yawBefore = facing.yaw;
+    // Target jittering right across self position inside minValidDistance
+    facing.update(0, 0, 0.02, -0.02, 0.016, true);
+    facing.update(0, 0, -0.02, 0.02, 0.016, true);
+    facing.update(0, 0, 0.01, 0.01, 0.016, true);
+    const flipErr = Math.abs(wrapAngle(facing.yaw - yawBefore));
+    results.push({
+      name: 'Close-contact facing stability (no 180° flip)',
+      passed: flipErr < 0.001,
+      detail: `delta=${flipErr.toFixed(4)}rad`,
+    });
+  }
+
+  // 15. Tiered light/medium/heavy hit reactions scale stun & recoil distinctly
+  {
+    const tLight = classifyPlayerAttackTier(false, false, 16);
+    const tMed = classifyPlayerAttackTier(false, false, 20);
+    const tHeavy = classifyPlayerAttackTier(true, false, 34);
+    const p1 = getEnemyReactionProfile(tLight);
+    const p2 = getEnemyReactionProfile(tMed);
+    const p3 = getEnemyReactionProfile(tHeavy);
+    const rx = new CombatReactionController();
+    rx.applyHit(0, tHeavy, p3.hitStunSec);
+    const ok =
+      tLight === 1 &&
+      tMed === 2 &&
+      tHeavy === 3 &&
+      p1.hitStunSec < p2.hitStunSec &&
+      p2.hitStunSec < p3.hitStunSec &&
+      p1.bodyRecoilMeters < p2.bodyRecoilMeters &&
+      p2.bodyRecoilMeters < p3.bodyRecoilMeters &&
+      rx.hitImpactLevel === 3;
+    results.push({
+      name: 'Tiered light/medium/heavy hit reactions',
+      passed: ok,
+      detail: `stun=${p1.hitStunSec}/${p2.hitStunSec}/${p3.hitStunSec}s recoil=${p1.bodyRecoilMeters}/${p2.bodyRecoilMeters}/${p3.bodyRecoilMeters}m`,
+    });
+  }
+
+  // 16. 7-phase AttackExecutor lifecycle includes IMPACT phase
+  {
+    const exec = new AttackExecutor();
+    exec.startAttack(ATTACK_DEFINITIONS[GestureType.FLICK_RIGHT], 99);
+    const seen = new Set<AttackPhase>();
+    for (let i = 0; i < 80; i++) {
+      const sample = exec.step(0.01, 0, 0);
+      if (sample.phase !== AttackPhase.IDLE) seen.add(sample.phase);
+    }
+    const required = [
+      AttackPhase.PREPARATION,
+      AttackPhase.WIND_UP,
+      AttackPhase.EXECUTION,
+      AttackPhase.ACTIVE_HIT,
+      AttackPhase.IMPACT,
+      AttackPhase.FOLLOW_THROUGH,
+      AttackPhase.RECOVERY,
+    ];
+    const ok = required.every((ph) => seen.has(ph));
+    results.push({
+      name: '7-phase attack lifecycle (incl. IMPACT)',
+      passed: ok,
+      detail: `phases=${Array.from(seen).join(' -> ')}`,
     });
   }
 
