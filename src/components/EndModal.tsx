@@ -7,6 +7,7 @@ interface EndModalProps {
   onRestart: () => void;
   onTraining: () => void;
   onTitle: () => void;
+  onChangeFighter?: () => void;
 }
 
 export function EndModal({
@@ -16,6 +17,7 @@ export function EndModal({
   onRestart,
   onTraining,
   onTitle,
+  onChangeFighter,
 }: EndModalProps) {
   const isPause = snap.paused && snap.outcome === 'none';
   const isVictory = snap.outcome === 'victory';
@@ -85,10 +87,10 @@ export function EndModal({
             </button>
             <button
               type="button"
-              onClick={onTitle}
+              onClick={onChangeFighter ?? onTitle}
               className="cursor-pointer rounded-sm border border-[#efe6d4]/20 bg-[#1e1710] py-2 text-xs font-medium text-[#efe6d4]/80 hover:border-[#d8a64a]"
             >
-              Title Screen
+              {onChangeFighter ? 'Change Fighter' : 'Title Screen'}
             </button>
           </div>
         </div>

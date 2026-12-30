@@ -1,6 +1,9 @@
 import * as THREE from 'three';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { GLTFLoader, GLTF } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+import type { CharacterWeaponConfig } from '../characters/characterRegistry';
 
 export type CharacterRigMode = 'skinned' | 'static-glb';
 export type WeaponAttachmentMode = 'separate-mesh' | 'bone-child' | 'fused-in-mesh' | 'none';
@@ -124,6 +127,12 @@ export interface CreateInstanceOptions {
   desaturation?: number;
   castShadow?: boolean;
   receiveShadow?: boolean;
+  positionOffset?: [number, number, number];
+  rotationOffsetDeg?: [number, number, number];
+  forwardAxis?: '+Z' | '-Z' | '+X' | '-X';
+  envMapIntensity?: number;
+  doubleSideBlend?: boolean;
+  weaponConfig?: CharacterWeaponConfig;
 }
 
 const DEFAULT_TARGET_HEIGHT = 1.85;
@@ -150,28 +159,28 @@ export function buildHumanoidBoneMap(bones: Map<string, THREE.Bone>): HumanoidBo
   };
 
   return {
-    hips: find([/^hips$/i, /pelvis/i, /hips/i]),
+    hips: find([/^hips$/i, /pelvis/i, /^bones\.?001$/i, /^waist$/i, /hips/i]),
     spine: find([/^spine$/i, /^spine_?01$/i, /spine$/i]),
-    spine1: find([/^spine1$/i, /^spine_?02$/i, /abdomen/i]),
-    spine2: find([/^spine2$/i, /^spine_?03$/i, /upperchest/i, /chest/i]),
-    neck: find([/^neck$/i, /^neck_?01$/i, /neck/i]),
-    head: find([/^head$/i, /head(?!.*(top|end|leaf))/i]),
-    leftShoulder: find([/^leftshoulder$/i, /^clavicle_l$/i, /clavicle.*l$/i, /shoulder\.l/i, /left.*shoulder/i]),
-    leftArm: find([/^leftarm$/i, /^upperarm_l$/i, /left.*upperarm/i, /upperarm\.l/i, /arm\.l$/i]),
-    leftForeArm: find([/^leftforearm$/i, /^lowerarm_l$/i, /left.*lowerarm/i, /forearm\.l/i]),
-    leftHand: find([/^lefthand$/i, /^hand_l$/i, /left.*hand(?!.*(end|leaf))/i, /hand\.l$/i]),
-    rightShoulder: find([/^rightshoulder$/i, /^clavicle_r$/i, /clavicle.*r$/i, /shoulder\.r/i, /right.*shoulder/i]),
-    rightArm: find([/^rightarm$/i, /^upperarm_r$/i, /right.*upperarm/i, /upperarm\.r/i, /arm\.r$/i]),
-    rightForeArm: find([/^rightforearm$/i, /^lowerarm_r$/i, /right.*lowerarm/i, /forearm\.r/i]),
-    rightHand: find([/^righthand$/i, /^hand_r$/i, /right.*hand(?!.*(end|leaf))/i, /hand\.r$/i]),
-    leftUpLeg: find([/^leftupleg$/i, /^thigh_l$/i, /left.*thigh/i, /thigh\.l/i]),
-    leftLeg: find([/^leftleg$/i, /^calf_l$/i, /left.*calf/i, /left.*shin/i, /shin\.l/i]),
-    leftFoot: find([/^leftfoot$/i, /^foot_l$/i, /left.*ankle/i, /foot\.l/i]),
-    leftToeBase: find([/^lefttoebase$/i, /^ball_l$/i, /left.*toe(?!.*(end|leaf))/i, /toe\.l/i]),
-    rightUpLeg: find([/^rightupleg$/i, /^thigh_r$/i, /right.*thigh/i, /thigh\.r/i]),
-    rightLeg: find([/^rightleg$/i, /^calf_r$/i, /right.*calf/i, /right.*shin/i, /shin\.r/i]),
-    rightFoot: find([/^rightfoot$/i, /^foot_r$/i, /right.*ankle/i, /foot\.r/i]),
-    rightToeBase: find([/^righttoebase$/i, /^ball_r$/i, /right.*toe(?!.*(end|leaf))/i, /toe\.r/i]),
+    spine1: find([/^spine1$/i, /^spine_?02$/i, /^spine\.?001$/i, /abdomen/i]),
+    spine2: find([/^spine2$/i, /^spine_?03$/i, /^spine\.?002$/i, /upperchest/i, /chest/i]),
+    neck: find([/^neck$/i, /^neck_?01$/i, /^bones\.?075$/i, /neck/i]),
+    head: find([/^head$/i, /head(?!.*(top|end|leaf|\.\d))/i]),
+    leftShoulder: find([/^leftshoulder$/i, /^clavicle_l$/i, /^l\.shoulder$/i, /clavicle.*l$/i, /shoulder\.l/i, /left.*shoulder/i]),
+    leftArm: find([/^leftarm$/i, /^upperarm_l$/i, /^l\.arm$/i, /left.*upperarm/i, /upperarm\.l/i, /arm\.l$/i]),
+    leftForeArm: find([/^leftforearm$/i, /^lowerarm_l$/i, /^l\.arm\.?001$/i, /left.*lowerarm/i, /forearm\.l/i]),
+    leftHand: find([/^lefthand$/i, /^hand_l$/i, /^l\.hand$/i, /left.*hand(?!.*(end|leaf))/i, /hand\.l$/i]),
+    rightShoulder: find([/^rightshoulder$/i, /^clavicle_r$/i, /^r\.shoulder$/i, /clavicle.*r$/i, /shoulder\.r/i, /right.*shoulder/i]),
+    rightArm: find([/^rightarm$/i, /^upperarm_r$/i, /^r\.arm$/i, /right.*upperarm/i, /upperarm\.r/i, /arm\.r$/i]),
+    rightForeArm: find([/^rightforearm$/i, /^lowerarm_r$/i, /^r\.arm\.?001$/i, /right.*lowerarm/i, /forearm\.r/i]),
+    rightHand: find([/^righthand$/i, /^hand_r$/i, /^r\.hand$/i, /right.*hand(?!.*(end|leaf))/i, /hand\.r$/i]),
+    leftUpLeg: find([/^leftupleg$/i, /^thigh_l$/i, /^l\.leg$/i, /left.*thigh/i, /thigh\.l/i]),
+    leftLeg: find([/^leftleg$/i, /^calf_l$/i, /^l\.leg\.?001$/i, /left.*calf/i, /left.*shin/i, /shin\.l/i]),
+    leftFoot: find([/^leftfoot$/i, /^foot_l$/i, /^l\.foot$/i, /left.*ankle/i, /foot\.l/i]),
+    leftToeBase: find([/^lefttoebase$/i, /^ball_l$/i, /^l\.foot\.?001$/i, /left.*toe(?!.*(end|leaf))/i, /toe\.l/i]),
+    rightUpLeg: find([/^rightupleg$/i, /^thigh_r$/i, /^r\.leg$/i, /right.*thigh/i, /thigh\.r/i]),
+    rightLeg: find([/^rightleg$/i, /^calf_r$/i, /^r\.leg\.?001$/i, /right.*calf/i, /right.*shin/i, /shin\.r/i]),
+    rightFoot: find([/^rightfoot$/i, /^foot_r$/i, /^r\.foot$/i, /right.*ankle/i, /foot\.r/i]),
+    rightToeBase: find([/^righttoebase$/i, /^ball_r$/i, /^r\.foot\.?001$/i, /right.*toe(?!.*(end|leaf))/i, /toe\.r/i]),
   };
 }
 
@@ -336,32 +345,204 @@ if (uDesaturation > 0.001) {
 
 export class CharacterModelLoader {
   private readonly loader = new GLTFLoader();
+  private dracoLoader: DRACOLoader | null = null;
   private readonly cache = new Map<string, Promise<LoadedCharacterAsset>>();
   private readonly resolvedAssets = new Map<string, LoadedCharacterAsset>();
 
-  public async load(url = '/arenasoldier-animated.glb', maxAnisotropy = 4): Promise<LoadedCharacterAsset> {
+  constructor() {
+    // Zero-network local Meshopt decoder ready for future compressed character GLBs
+    this.loader.setMeshoptDecoder(MeshoptDecoder);
+  }
+
+  /** Optional Draco configuration for future Draco-compressed GLBs (no fetches on uncompressed files). */
+  public configureDraco(decoderPath: string): void {
+    if (!this.dracoLoader) {
+      this.dracoLoader = new DRACOLoader();
+      this.loader.setDRACOLoader(this.dracoLoader);
+    }
+    this.dracoLoader.setDecoderPath(decoderPath);
+  }
+
+  /**
+   * Load and parse a GLB asset.
+   *
+   * Large binaries (> 20 MiB, such as LostWarrior.glb at 199,219,552 bytes) are
+   * fetched in sequential 12 MiB HTTP Range chunks (206 Partial Content) so every
+   * response stays safely below Cloud Run's 32 MiB HTTP/1.1 non-chunked response
+   * limit — preventing HTTP 500 Internal Server Error on the preview proxy.
+   */
+  public async load(
+    url = '/arenasoldier-animated.glb',
+    maxAnisotropy = 4,
+    onProgress?: (loadedBytes: number, totalBytes: number) => void,
+  ): Promise<LoadedCharacterAsset> {
     const existing = this.cache.get(url);
     if (existing) return existing;
 
-    const promise = new Promise<LoadedCharacterAsset>((resolve, reject) => {
-      this.loader.load(
-        url,
-        (gltf) => {
-          const report = this.inspectAsset(url, gltf, maxAnisotropy);
-          const asset: LoadedCharacterAsset = { gltf, report, disposed: false };
-          this.resolvedAssets.set(url, asset);
-          resolve(asset);
-        },
-        undefined,
-        (err) => {
-          this.cache.delete(url);
-          reject(err);
-        },
-      );
+    const promise = this.loadInternal(url, maxAnisotropy, onProgress).catch((err) => {
+      this.cache.delete(url);
+      throw err;
     });
 
     this.cache.set(url, promise);
     return promise;
+  }
+
+  private async fetchRangeChunk(
+    url: string,
+    start: number,
+    end: number,
+    maxRetries = 2,
+  ): Promise<Uint8Array> {
+    const expectedLen = end - start + 1;
+    let lastErr: unknown = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        const res = await fetch(url, {
+          headers: { Range: `bytes=${start}-${end}` },
+          cache: 'no-store',
+        });
+        if (res.status !== 206 && res.status !== 200) {
+          throw new Error(`HTTP ${res.status} ${res.statusText || ''} for bytes ${start}-${end}`);
+        }
+        const buf = new Uint8Array(await res.arrayBuffer());
+        if (res.status === 206 && buf.byteLength !== expectedLen) {
+          throw new Error(`Incomplete chunk: got ${buf.byteLength} of ${expectedLen} bytes`);
+        }
+        return buf;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < maxRetries) {
+          await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+        }
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+  }
+
+  private async loadInternal(
+    url: string,
+    maxAnisotropy: number,
+    onProgress?: (loadedBytes: number, totalBytes: number) => void,
+  ): Promise<LoadedCharacterAsset> {
+    const CHUNK_THRESHOLD_BYTES = 20 * 1024 * 1024; // 20 MiB
+    const CHUNK_SIZE_BYTES = 12 * 1024 * 1024;      // 12 MiB (safely below 32 MiB proxy limit)
+    const PROBE_END = 1023;                         // 1 KiB probe avoids sirv/Vite 0-0 quirks
+
+    // Probe with a tiny 1 KiB Range GET (never triggers a 190 MiB response).
+    let probeRes: Response;
+    try {
+      probeRes = await fetch(url, {
+        headers: { Range: `bytes=0-${PROBE_END}` },
+        cache: 'no-store',
+      });
+    } catch (err) {
+      throw new Error(`Network error probing ${url}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    if (!probeRes.ok && probeRes.status !== 206) {
+      throw new Error(`HTTP ${probeRes.status} ${probeRes.statusText || ''} loading ${url}`);
+    }
+
+    let totalBytes = 0;
+    const contentRange = probeRes.headers.get('content-range');
+    const crMatch = contentRange ? /\/(\d+)$/.exec(contentRange) : null;
+    if (crMatch) {
+      totalBytes = Number(crMatch[1]);
+    } else if (probeRes.status !== 206) {
+      const cl = Number(probeRes.headers.get('content-length') || '0');
+      if (cl > 0) totalBytes = cl;
+    }
+
+    const firstChunk = new Uint8Array(await probeRes.arrayBuffer());
+
+    // Guard immediately against Git LFS text pointers or HTML error pages
+    if (firstChunk.byteLength >= 16) {
+      const headAscii = String.fromCharCode(
+        firstChunk[0], firstChunk[1], firstChunk[2], firstChunk[3],
+        firstChunk[4], firstChunk[5], firstChunk[6], firstChunk[7],
+      );
+      if (headAscii.startsWith('version ')) {
+        throw new Error(`Received Git LFS pointer instead of binary GLB from ${url}`);
+      }
+      if (firstChunk[0] !== 0x67 || firstChunk[1] !== 0x6c || firstChunk[2] !== 0x54 || firstChunk[3] !== 0x46) {
+        throw new Error(`Invalid GLB header (not glTF binary) from ${url}`);
+      }
+    }
+
+    // Small GLBs (e.g. arenasoldier-animated.glb at 8.1 MiB) or cross-origin 206
+    // responses where CORS hides Content-Range load directly via GLTFLoader.
+    if (
+      (probeRes.status === 200 && firstChunk.byteLength === totalBytes) ||
+      (totalBytes > 0 && totalBytes <= CHUNK_THRESHOLD_BYTES) ||
+      (probeRes.status === 206 && !crMatch)
+    ) {
+      if (probeRes.status === 200 && firstChunk.byteLength > 0) {
+        const basePath = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : '';
+        const gltf = await new Promise<GLTF>((resolve, reject) => {
+          this.loader.parse(firstChunk.buffer, basePath, resolve, reject);
+        });
+        onProgress?.(firstChunk.byteLength, firstChunk.byteLength);
+        const report = this.inspectAsset(url, gltf, maxAnisotropy);
+        const asset: LoadedCharacterAsset = { gltf, report, disposed: false };
+        this.resolvedAssets.set(url, asset);
+        return asset;
+      }
+
+      const gltf = await new Promise<GLTF>((resolve, reject) => {
+        this.loader.load(
+          url,
+          resolve,
+          (evt) => {
+            if (evt.lengthComputable && evt.total > 0) {
+              onProgress?.(evt.loaded, evt.total);
+            }
+          },
+          reject,
+        );
+      });
+      onProgress?.(totalBytes || 1, totalBytes || 1);
+      const report = this.inspectAsset(url, gltf, maxAnisotropy);
+      const asset: LoadedCharacterAsset = { gltf, report, disposed: false };
+      this.resolvedAssets.set(url, asset);
+      return asset;
+    }
+
+    // Large GLB (> 20 MiB): assemble sequentially via 12 MiB HTTP 206 Range requests
+    if (totalBytes <= 0) {
+      throw new Error(`Missing Content-Range total byte length for large GLB at ${url}`);
+    }
+
+    const assembled = new Uint8Array(totalBytes);
+    assembled.set(firstChunk, 0);
+    let offset = firstChunk.byteLength;
+    onProgress?.(offset, totalBytes);
+
+    while (offset < totalBytes) {
+      const end = Math.min(totalBytes - 1, offset + CHUNK_SIZE_BYTES - 1);
+      const chunk = await this.fetchRangeChunk(url, offset, end);
+      if (chunk.byteLength === 0) {
+        throw new Error(`Unexpected empty chunk at byte ${offset} for ${url}`);
+      }
+      const copyLen = Math.min(chunk.byteLength, totalBytes - offset);
+      assembled.set(chunk.subarray(0, copyLen), offset);
+      offset += copyLen;
+      onProgress?.(offset, totalBytes);
+    }
+
+    if (offset !== totalBytes) {
+      throw new Error(`Incomplete GLB assembly: ${offset} / ${totalBytes} bytes from ${url}`);
+    }
+
+    const basePath = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : '';
+    const gltf = await new Promise<GLTF>((resolve, reject) => {
+      this.loader.parse(assembled.buffer, basePath, resolve, reject);
+    });
+
+    const report = this.inspectAsset(url, gltf, maxAnisotropy);
+    const asset: LoadedCharacterAsset = { gltf, report, disposed: false };
+    this.resolvedAssets.set(url, asset);
+    return asset;
   }
 
   private inspectAsset(url: string, gltf: GLTF, maxAnisotropy: number): GLBInspectionReport {
@@ -548,6 +729,12 @@ export class CharacterModelLoader {
       desaturation = 0,
       castShadow = true,
       receiveShadow = true,
+      positionOffset = [0, 0, 0],
+      rotationOffsetDeg = [0, 0, 0],
+      forwardAxis = '+Z',
+      envMapIntensity = 0.85,
+      doubleSideBlend = false,
+      weaponConfig,
     } = options;
 
     const { gltf, report } = asset;
@@ -559,11 +746,31 @@ export class CharacterModelLoader {
     root.add(modelPivot);
     modelPivot.add(cloned);
 
-    // Normalize scale & ground soles flush at y = 0
+    // Normalize scale & align authored forward axis / offsets while keeping soles flush at y = 0
     const rawHeight = Math.max(0.001, report.rawSize[1]);
     const scale = targetHeight / rawHeight;
     cloned.scale.setScalar(scale);
-    cloned.position.set(0, -report.rawBoxMin[1] * scale, 0);
+
+    const forwardYaw =
+      forwardAxis === '-Z'
+        ? Math.PI
+        : forwardAxis === '+X'
+          ? -Math.PI / 2
+          : forwardAxis === '-X'
+            ? Math.PI / 2
+            : 0;
+    const deg2rad = Math.PI / 180;
+    cloned.rotation.order = 'YXZ';
+    cloned.rotation.set(
+      rotationOffsetDeg[0] * deg2rad,
+      forwardYaw + rotationOffsetDeg[1] * deg2rad,
+      rotationOffsetDeg[2] * deg2rad,
+    );
+    cloned.position.set(
+      positionOffset[0],
+      -report.rawBoxMin[1] * scale + positionOffset[1],
+      positionOffset[2],
+    );
 
     const materials: THREE.MeshStandardMaterial[] = [];
     const baseColors: THREE.Color[] = [];
@@ -587,7 +794,11 @@ export class CharacterModelLoader {
         const cloneMat = (src: THREE.Material): THREE.Material => {
           if (src instanceof THREE.MeshStandardMaterial) {
             const mat = src.clone();
-            mat.envMapIntensity = 0.85;
+            mat.envMapIntensity = envMapIntensity;
+            if (doubleSideBlend && mat.transparent) {
+              mat.side = THREE.DoubleSide;
+              mat.depthWrite = false;
+            }
             const setter = configureMaterialDesaturation(mat, desaturation);
             desatSetters.push(setter.setDesaturation);
             materials.push(mat);
@@ -615,39 +826,94 @@ export class CharacterModelLoader {
     // trails & collisions track the swinging sword frame-accurately!
     const swordRootMarker = new THREE.Object3D();
     const swordTipMarker = new THREE.Object3D();
+    let attachedWeaponMode = report.weaponAttachment;
 
-    if (report.bakedBladeRootLocal && report.bakedBladeTipLocal) {
-      const rootWorld = new THREE.Vector3(
-        report.bakedBladeRootLocal[0] * scale,
-        (report.bakedBladeRootLocal[1] - report.rawBoxMin[1]) * scale,
-        report.bakedBladeRootLocal[2] * scale,
-      );
-      const tipWorld = new THREE.Vector3(
-        report.bakedBladeTipLocal[0] * scale,
-        (report.bakedBladeTipLocal[1] - report.rawBoxMin[1]) * scale,
-        report.bakedBladeTipLocal[2] * scale,
-      );
-
-      if (isSkinned && boneMap.rightHand) {
+    // Optional reparenting of a separate authored weapon node (e.g. LostWarrior's
+    // drawn Sword node inside back scabbard Sword.003) cleanly onto rightHand.
+    let reparentedWeapon = false;
+    if (
+      weaponConfig?.mode === 'reparent-to-right-hand' &&
+      weaponConfig.weaponNodeName &&
+      isSkinned &&
+      boneMap.rightHand
+    ) {
+      const targetName = weaponConfig.weaponNodeName;
+      let swordNode: THREE.Object3D | null = null;
+      cloned.traverse((obj) => {
+        if (!swordNode && obj.name === targetName) swordNode = obj;
+      });
+      if (swordNode) {
+        const wNode = swordNode as THREE.Object3D;
         root.updateMatrixWorld(true);
-        boneMap.rightHand.worldToLocal(rootWorld);
-        boneMap.rightHand.worldToLocal(tipWorld);
-        swordRootMarker.position.copy(rootWorld);
-        swordTipMarker.position.copy(tipWorld);
+        const handWorldScale = new THREE.Vector3();
+        boneMap.rightHand.getWorldScale(handWorldScale);
+        const safeHandScale = Math.max(0.0001, handWorldScale.y);
+        const bRootArr = weaponConfig.bladeLocalRoot ?? [0, -0.5, 0];
+        const bTipArr = weaponConfig.bladeLocalTip ?? [0, -4.3, 0];
+        const localBladeLen = Math.max(
+          0.001,
+          Math.hypot(
+            bTipArr[0] - bRootArr[0],
+            bTipArr[1] - bRootArr[1],
+            bTipArr[2] - bRootArr[2],
+          ),
+        );
+        const desiredWorldBladeLen = weaponConfig.bladeLengthMeters ?? 1.05;
+        const desiredLocalScale = desiredWorldBladeLen / localBladeLen / safeHandScale;
+
+        wNode.parent?.remove(wNode);
+        wNode.scale.setScalar(desiredLocalScale);
+        const offset = weaponConfig.localOffset ?? [0, 0.08, 0.03];
+        const rotDeg = weaponConfig.localRotationDeg ?? [90, 0, 0];
+        const d2r = Math.PI / 180;
+        wNode.position.set(offset[0] / safeHandScale, offset[1] / safeHandScale, offset[2] / safeHandScale);
+        wNode.rotation.order = 'YXZ';
+        wNode.rotation.set(rotDeg[0] * d2r, rotDeg[1] * d2r, rotDeg[2] * d2r);
+        boneMap.rightHand.add(wNode);
+
+        swordRootMarker.position.set(bRootArr[0], bRootArr[1], bRootArr[2]);
+        swordTipMarker.position.set(bTipArr[0], bTipArr[1], bTipArr[2]);
+        wNode.add(swordRootMarker, swordTipMarker);
+
+        reparentedWeapon = true;
+        attachedWeaponMode = 'bone-child';
+      }
+    }
+
+    if (!reparentedWeapon) {
+      if (report.bakedBladeRootLocal && report.bakedBladeTipLocal) {
+        const rootWorld = new THREE.Vector3(
+          report.bakedBladeRootLocal[0] * scale,
+          (report.bakedBladeRootLocal[1] - report.rawBoxMin[1]) * scale,
+          report.bakedBladeRootLocal[2] * scale,
+        );
+        const tipWorld = new THREE.Vector3(
+          report.bakedBladeTipLocal[0] * scale,
+          (report.bakedBladeTipLocal[1] - report.rawBoxMin[1]) * scale,
+          report.bakedBladeTipLocal[2] * scale,
+        );
+
+        if (isSkinned && boneMap.rightHand) {
+          root.updateMatrixWorld(true);
+          boneMap.rightHand.worldToLocal(rootWorld);
+          boneMap.rightHand.worldToLocal(tipWorld);
+          swordRootMarker.position.copy(rootWorld);
+          swordTipMarker.position.copy(tipWorld);
+          boneMap.rightHand.add(swordRootMarker, swordTipMarker);
+        } else {
+          swordRootMarker.position.copy(rootWorld);
+          swordTipMarker.position.copy(tipWorld);
+          modelPivot.add(swordRootMarker, swordTipMarker);
+        }
+      } else if (isSkinned && boneMap.rightHand) {
+        swordRootMarker.position.set(0, 0.08, 0.05);
+        swordTipMarker.position.set(0, 0.95, 0.2);
         boneMap.rightHand.add(swordRootMarker, swordTipMarker);
       } else {
-        swordRootMarker.position.copy(rootWorld);
-        swordTipMarker.position.copy(tipWorld);
+        swordRootMarker.position.set(-0.55, 1.05, 0.25);
+        swordTipMarker.position.set(-0.85, 1.15, 1.18);
         modelPivot.add(swordRootMarker, swordTipMarker);
       }
-    } else if (isSkinned && boneMap.rightHand) {
-      swordRootMarker.position.set(0, 0.08, 0.05);
-      swordTipMarker.position.set(0, 0.95, 0.2);
-      boneMap.rightHand.add(swordRootMarker, swordTipMarker);
-    } else {
-      swordRootMarker.position.set(-0.55, 1.05, 0.25);
-      swordTipMarker.position.set(-0.85, 1.15, 1.18);
-      modelPivot.add(swordRootMarker, swordTipMarker);
     }
 
     // Compute exact bind-pose right-arm & blade metrics in character space for
@@ -671,9 +937,21 @@ export class CharacterModelLoader {
       const upperArmLen = Math.max(0.12, uVec.length());
       const foreArmLen = Math.max(0.12, fVec.length());
 
-      const bladeDirHandLocal = new THREE.Vector3()
-        .subVectors(swordTipMarker.position, swordRootMarker.position)
-        .normalize();
+      const bladeDirHandLocal = new THREE.Vector3();
+      if (reparentedWeapon) {
+        root.updateMatrixWorld(true);
+        const rW = new THREE.Vector3();
+        const tW = new THREE.Vector3();
+        swordRootMarker.getWorldPosition(rW);
+        swordTipMarker.getWorldPosition(tW);
+        boneMap.rightHand.worldToLocal(rW);
+        boneMap.rightHand.worldToLocal(tW);
+        bladeDirHandLocal.subVectors(tW, rW).normalize();
+      } else {
+        bladeDirHandLocal
+          .subVectors(swordTipMarker.position, swordRootMarker.position)
+          .normalize();
+      }
       if (bladeDirHandLocal.lengthSq() < 0.0001) {
         bladeDirHandLocal.set(0, 0, 1);
       }
@@ -702,7 +980,7 @@ export class CharacterModelLoader {
       modelPivot,
       modelRoot: cloned,
       rigMode: report.rigMode,
-      weaponAttachment: report.weaponAttachment,
+      weaponAttachment: attachedWeaponMode,
       materials,
       baseColors,
       baseEmissives,
@@ -768,5 +1046,9 @@ export class CharacterModelLoader {
     }
     this.resolvedAssets.clear();
     this.cache.clear();
+    if (this.dracoLoader) {
+      this.dracoLoader.dispose();
+      this.dracoLoader = null;
+    }
   }
 }

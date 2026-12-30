@@ -228,7 +228,9 @@ export interface RawInputState {
   // Left stick / WASD movement
   moveX: number;
   moveY: number;
-  // Right stick / virtual blade control
+  // Right stick / virtual blade control (raw pre-deadzone + normalized)
+  rawStickX?: number;
+  rawStickY?: number;
   stickX: number;
   stickY: number;
   stickMagnitude: number;
@@ -282,6 +284,8 @@ export interface DebugSnapshot {
   riposteWindow: boolean;
   lockedOn: boolean;
   // Detailed combat telemetry
+  rawStickX: number;
+  rawStickY: number;
   stickX: number;
   stickY: number;
   stickMagnitude: number;
@@ -297,15 +301,24 @@ export interface DebugSnapshot {
   rotationDir: 'CW' | 'CCW' | 'NONE';
   swordTarget: Vec3State;
   swordPosition: Vec3State;
+  handWorldPos: Vec3State;
+  bladeTipWorldPos: Vec3State;
   swordVelocity: number;
   angularVelocity: number;
   combatState: CombatState;
   guardMode: GuardMode;
+  attackId: string;
   attackPhase: AttackPhase;
   attackName: string;
   attackProgress: number;
   redirectAuthority: number;
   intentPriority: number;
+  animationState: string;
+  activeClip: string;
+  attackClipWeight: number;
+  walkClipWeight: number;
+  ikInfluence: number;
+  enemyAiState: string;
   lastCollision: CollisionType;
   lastDefenseOutcome: DefenseOutcome;
   // Session stats

@@ -1,3 +1,5 @@
+import { HitRegion } from './types';
+
 /**
  * Centralized hit-reaction, hit-stun, recoil, and deflection tier controller.
  * Keeps light, medium, heavy, parry, and clash feedback coherent across combat
@@ -110,6 +112,7 @@ export class CombatReactionController {
   public staggerTimer = 0;
   public hitReactDirection = 0;
   public hitImpactLevel: ImpactTier = 0;
+  public hitRegion: HitRegion = HitRegion.MID;
   public blockRecoilTimer = 0;
   public clashRecoilTimer = 0;
   public hitFlash = 0;
@@ -119,6 +122,7 @@ export class CombatReactionController {
     this.staggerTimer = 0;
     this.hitReactDirection = 0;
     this.hitImpactLevel = 0;
+    this.hitRegion = HitRegion.MID;
     this.blockRecoilTimer = 0;
     this.clashRecoilTimer = 0;
     this.hitFlash = 0;
@@ -131,7 +135,10 @@ export class CombatReactionController {
 
     if (this.staggerTimer > 0) {
       this.staggerTimer = Math.max(0, this.staggerTimer - dt);
-      if (this.staggerTimer === 0) this.hitImpactLevel = 0;
+      if (this.staggerTimer === 0) {
+        this.hitImpactLevel = 0;
+        this.hitRegion = HitRegion.MID;
+      }
     }
     if (this.blockRecoilTimer > 0) {
       this.blockRecoilTimer = Math.max(0, this.blockRecoilTimer - dt);
@@ -141,9 +148,15 @@ export class CombatReactionController {
     }
   }
 
-  public applyHit(localHitDirRad: number, tier: 1 | 2 | 3, stunSec: number): void {
+  public applyHit(
+    localHitDirRad: number,
+    tier: 1 | 2 | 3,
+    stunSec: number,
+    region: HitRegion = HitRegion.MID,
+  ): void {
     this.hitReactDirection = localHitDirRad;
     this.hitImpactLevel = tier;
+    this.hitRegion = region;
     this.staggerTimer = Math.max(this.staggerTimer, stunSec);
     this.hitFlash = 1.0;
   }

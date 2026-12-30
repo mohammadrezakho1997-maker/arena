@@ -1,5 +1,13 @@
+import * as THREE from 'three';
+import {
+  buildAnimationInventory,
+  CHARACTER_REGISTRY,
+  getCharacterById,
+} from '../characters/characterRegistry';
+import { buildHumanoidBoneMap } from '../scene/CharacterModelLoader';
 import { AttackExecutor } from './AttackExecutor';
 import { BladeMomentum } from './BladeMomentum';
+import { CombatEngine } from './CombatEngine';
 import { CombatFacingController, wrapAngle } from './CombatFacingController';
 import { CombatIntentResolver } from './CombatIntentResolver';
 import {
@@ -10,6 +18,7 @@ import {
 import { DefensiveSystem } from './DefensiveSystem';
 import { InputSampler } from './InputSampler';
 import { SwordGestureRecognizer } from './SwordGestureRecognizer';
+import { SwordMovementController } from './SwordMovementController';
 import {
   ATTACK_DEFINITIONS,
   AttackPhase,
@@ -17,6 +26,7 @@ import {
   DefenseOutcome,
   GestureType,
   GuardMode,
+  HitRegion,
   TestCaseResult,
 } from './types';
 
@@ -390,6 +400,178 @@ export function runCombatSelfTests(): TestCaseResult[] {
       name: '7-phase attack lifecycle (incl. IMPACT)',
       passed: ok,
       detail: `phases=${Array.from(seen).join(' -> ')}`,
+    });
+  }
+
+  // 18. Free-blade continuous directional fidelity (+X right, +Y up, +Z forward)
+  {
+    const ctrl = new SwordMovementController();
+    const stepStick = (sx: number, sy: number, vel: number) => {
+      ctrl.reset();
+      for (let i = 0; i < 40; i++) {
+        ctrl.setTargetFromFreeBlade(sx, sy, vel);
+        ctrl.update(0.016, false, false);
+      }
+      return { x: ctrl.ikPose.wristPos.x, y: ctrl.ikPose.wristPos.y, z: ctrl.ikPose.wristPos.z };
+    };
+    const rest = stepStick(0, 0, 0);
+    const right = stepStick(1, 0, 0);
+    const left = stepStick(-1, 0, 0);
+    const up = stepStick(0, 1, 0);
+    const down = stepStick(0, -1, 0);
+    const thrust = stepStick(0, 1, 3.0);
+    const ok =
+      right.x > rest.x + 0.25 &&
+      left.x < rest.x - 0.4 &&
+      up.y > rest.y + 0.35 &&
+      down.y < rest.y - 0.3 &&
+      thrust.z > down.z + 0.2;
+    results.push({
+      name: 'Free-blade continuous directional fidelity',
+      passed: ok,
+      detail: `R=${right.x.toFixed(2)} L=${left.x.toFixed(2)} U=${up.y.toFixed(2)} D=${down.y.toFixed(2)} FwdZ=${thrust.z.toFixed(2)}`,
+    });
+  }
+
+  // 19. UE5 humanoid skeleton bone map completeness (22/22 core slots)
+  {
+    const ue5Names = [
+      'pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'head',
+      'clavicle_l', 'upperarm_l', 'lowerarm_l', 'hand_l',
+      'clavicle_r', 'upperarm_r', 'lowerarm_r', 'hand_r',
+      'thigh_l', 'calf_l', 'foot_l', 'ball_l',
+      'thigh_r', 'calf_r', 'foot_r', 'ball_r',
+    ];
+    const bones = new Map<string, THREE.Bone>();
+    for (const n of ue5Names) {
+      const b = new THREE.Bone();
+      b.name = n;
+      bones.set(n.toLowerCase(), b);
+    }
+    const bm = buildHumanoidBoneMap(bones);
+    const values = Object.values(bm);
+    const mappedCount = values.filter((v) => v !== null).length;
+    results.push({
+      name: 'UE5 skeleton bone map completeness (22/22)',
+      passed: mappedCount === 22,
+      detail: `mapped=${mappedCount}/${values.length}`,
+    });
+  }
+
+  // 20. Tactical opponent AI responds to close player WIND_UP & RECOVERY
+  {
+    const eng = new CombatEngine();
+    eng.startMode('duel', 1);
+    eng.playerVis.position.set(0, 0, 1.1);
+    eng.enemyVis.position.set(0, 0, -1.0);
+    // Start a player attack and step until WIND_UP triggers enemy guard reaction
+    eng.attackExecutor.startAttack(ATTACK_DEFINITIONS[GestureType.FLICK_RIGHT], 77);
+    let sawGuard = false;
+    let sawPunishOrStrike = false;
+    for (let i = 0; i < 65; i++) {
+      eng.step(0.016, 2000 + i * 16);
+      if (eng.enemyAiState === 'GUARD_DEFEND' && eng.enemyGuardMode !== GuardMode.NONE) {
+        sawGuard = true;
+      }
+      if (eng.enemyAiState === 'PUNISH_OPENING' || eng.enemyAiState === 'COMMIT_STRIKE') {
+        sawPunishOrStrike = true;
+      }
+    }
+    results.push({
+      name: 'Tactical AI reacts to WIND_UP & RECOVERY',
+      passed: sawGuard && sawPunishOrStrike,
+      detail: `guard=${sawGuard} punishOrStrike=${sawPunishOrStrike} final=${eng.enemyAiState}`,
+    });
+  }
+
+  // 21. HitRegion tracking & reset in CombatReactionController
+  {
+    const rx = new CombatReactionController();
+    rx.applyHit(0.3, 3, 0.4, HitRegion.HIGH);
+    const highOk = rx.hitRegion === HitRegion.HIGH && rx.hitImpactLevel === 3;
+    rx.applyHit(-0.2, 2, 0.25, HitRegion.LOW);
+    const lowOk = rx.hitRegion === HitRegion.LOW && rx.hitImpactLevel === 2;
+    rx.decay(1.0);
+    const resetOk = rx.staggerTimer === 0 && rx.hitImpactLevel === 0 && rx.hitRegion === HitRegion.MID;
+    results.push({
+      name: 'HitRegion directional tracking & reset',
+      passed: highOk && lowOk && resetOk,
+      detail: `high=${highOk} low=${lowOk} reset=${resetOk}`,
+    });
+  }
+
+  // 22. Exact two-fighter roster invariants (Immortal Vanguard default + Lost Warrior GLB)
+  {
+    const ids = CHARACTER_REGISTRY.map((c) => c.id);
+    const exactTwo =
+      CHARACTER_REGISTRY.length === 2 &&
+      ids[0] === 'immortal-vanguard' &&
+      ids[1] === 'lost-warrior';
+    const noRemoved = !ids.includes('test-warrior') && !ids.includes('persepolis-duelist');
+    const allGlbNoRar = CHARACTER_REGISTRY.every(
+      (c) => c.availability === 'available' && Boolean(c.assetUrl?.endsWith('.glb')) && !/\.rar/i.test(c.assetUrl ?? ''),
+    );
+    results.push({
+      name: 'Exact 2-fighter roster & GLB-only asset paths',
+      passed: exactTwo && noRemoved && allGlbNoRar,
+      detail: `ids=[${ids.join(', ')}] allGlb=${allGlbNoRar}`,
+    });
+  }
+
+  // 23. Animation inventory filters single-frame pose exports for Lost Warrior
+  {
+    const vanguard = getCharacterById('immortal-vanguard')!;
+    const lostWarrior = getCharacterById('lost-warrior')!;
+    const invA = buildAnimationInventory(
+      [
+        { name: 'Sword_Regular_A', durationSec: 0.46, channelCount: 1, animatedBones: [], hasHipsTranslation: false },
+        { name: 'Sword_Regular_B', durationSec: 0.54, channelCount: 1, animatedBones: [], hasHipsTranslation: false },
+        { name: 'Sword_Regular_C', durationSec: 1.67, channelCount: 1, animatedBones: [], hasHipsTranslation: false },
+      ],
+      vanguard.animationMap,
+    );
+    const invLW = buildAnimationInventory(
+      [
+        { name: 'Armature|AvatarCurrentMotion|AvatarCurrentMotion', durationSec: 0.04, channelCount: 303, animatedBones: [], hasHipsTranslation: false },
+        { name: 'Key|AvatarCurrentMotion|AvatarCurrentMotion', durationSec: 0.04, channelCount: 1, animatedBones: [], hasHipsTranslation: false },
+      ],
+      lostWarrior.animationMap,
+    );
+    const ok =
+      invA.mappedCategories.lightAttack === 'Sword_Regular_A' &&
+      invA.mappedCategories.heavyAttack === 'Sword_Regular_C' &&
+      invLW.discoveredClips.length === 2 &&
+      Object.keys(invLW.mappedCategories).length === 0 &&
+      invLW.missingCategories.length === 16;
+    results.push({
+      name: 'Animation inventory & single-frame pose filtering',
+      passed: ok,
+      detail: `vanguardMapped=${Object.keys(invA.mappedCategories).length} lostWarriorMapped=${Object.keys(invLW.mappedCategories).length}`,
+    });
+  }
+
+  // 24. LostWarrior CC/Blender skeleton bone map completeness (22/22 slots)
+  {
+    const lwNames = [
+      'Bones.001', 'Spine', 'Spine.001', 'Spine.002', 'Bones.075', 'Head',
+      'L.Shoulder', 'L.Arm', 'L.Arm.001', 'L.Hand',
+      'R.Shoulder', 'R.Arm', 'R.Arm.001', 'R.Hand',
+      'L.Leg', 'L.Leg.001', 'L.Foot', 'L.Foot.001',
+      'R.Leg', 'R.Leg.001', 'R.Foot', 'R.Foot.001',
+    ];
+    const bones = new Map<string, THREE.Bone>();
+    for (const n of lwNames) {
+      const b = new THREE.Bone();
+      b.name = n;
+      bones.set(n, b);
+    }
+    const bm = buildHumanoidBoneMap(bones);
+    const vals = Object.values(bm);
+    const mapped = vals.filter((v) => v !== null).length;
+    results.push({
+      name: 'LostWarrior skeleton bone map completeness (22/22)',
+      passed: mapped === 22,
+      detail: `mapped=${mapped}/${vals.length}`,
     });
   }
 

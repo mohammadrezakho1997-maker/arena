@@ -80,6 +80,7 @@ export function DebugTrainingDrawer({
       <div className="persia-scroll flex-1 overflow-y-auto px-3 py-2.5 text-xs">
         {tab === 'telemetry' && (
           <div className="space-y-2.5 font-mono tabular-nums text-[11px]">
+            <Row label="Raw Stick" value={`${snap.rawStickX.toFixed(2)}, ${snap.rawStickY.toFixed(2)}`} />
             <Row label="Stick (X, Y)" value={`${snap.stickX.toFixed(2)}, ${snap.stickY.toFixed(2)}`} />
             <Row label="Magnitude" value={snap.stickMagnitude.toFixed(2)} />
             <Row label="Stick Vel" value={`${snap.stickVelocity.toFixed(2)} /s`} />
@@ -98,13 +99,30 @@ export function DebugTrainingDrawer({
               label="Hand IK"
               value={`${snap.swordPosition.x.toFixed(2)}, ${snap.swordPosition.y.toFixed(2)}, ${snap.swordPosition.z.toFixed(2)}`}
             />
+            <Row
+              label="Hand World"
+              value={`${snap.handWorldPos.x.toFixed(2)}, ${snap.handWorldPos.y.toFixed(2)}, ${snap.handWorldPos.z.toFixed(2)}`}
+            />
+            <Row
+              label="Blade Tip"
+              value={`${snap.bladeTipWorldPos.x.toFixed(2)}, ${snap.bladeTipWorldPos.y.toFixed(2)}, ${snap.bladeTipWorldPos.z.toFixed(2)}`}
+            />
             <Row label="Blade Speed" value={`${snap.swordVelocity.toFixed(2)} m/s`} />
             <Row label="Angular Vel" value={`${snap.angularVelocity.toFixed(2)} rad/s`} />
             <div className="h-px bg-[#d8a64a]/20 my-1" />
             <Row label="Priority" value={`P${snap.intentPriority} · ${snap.combatState}`} />
             <Row label="Guard Mode" value={snap.guardMode} />
+            <Row label="Attack ID" value={snap.attackId} />
             <Row label="Attack Phase" value={snap.attackPhase} />
+            <Row label="Anim State" value={snap.animationState} />
+            <Row label="Active Clip" value={snap.activeClip} highlight />
+            <Row
+              label="Clip W (A/W)"
+              value={`${snap.attackClipWeight.toFixed(2)} / ${snap.walkClipWeight.toFixed(2)}`}
+            />
+            <Row label="IK Influence" value={`${Math.round(snap.ikInfluence * 100)}%`} />
             <Row label="Redirect Auth" value={`${Math.round(snap.redirectAuthority * 100)}%`} />
+            <Row label="Enemy AI" value={snap.enemyAiState} highlight />
             <Row label="Last Collision" value={snap.lastCollision} />
             <Row label="Last Defense" value={snap.lastDefenseOutcome} />
 

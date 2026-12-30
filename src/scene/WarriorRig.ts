@@ -3,7 +3,9 @@ import { Segment3D } from '../combat/CollisionSystem';
 import { ArmIKPose } from '../combat/SwordMovementController';
 import { AttackPhase, GuardMode } from '../combat/types';
 import {
+  AnimationDebugTelemetry,
   CharacterAnimationController,
+  CharacterControllerConfig,
   ChoreographyPose,
   CombatPoseInput,
   solveAttackChoreography,
@@ -433,13 +435,16 @@ export class WarriorRig {
     this.yawGroup.add(this.guardArcMesh);
   }
 
-  public attachCustomCharacter(instance: CharacterInstance): void {
+  public attachCustomCharacter(
+    instance: CharacterInstance,
+    config?: CharacterControllerConfig,
+  ): void {
     if (this.customInstance) {
       this.customGroup.remove(this.customInstance.root);
       this.customInstance.dispose();
     }
     this.customInstance = instance;
-    this.customAnim = new CharacterAnimationController(instance);
+    this.customAnim = new CharacterAnimationController(instance, config);
     this.customGroup.add(instance.root);
     this.bodyGroup.visible = false;
     this.trailFilled = 0;
@@ -447,6 +452,31 @@ export class WarriorRig {
 
   public hasCustomCharacter(): boolean {
     return this.customInstance !== null;
+  }
+
+  public getAnimationTelemetry(): AnimationDebugTelemetry {
+    if (this.customAnim) return this.customAnim.getTelemetry();
+    return {
+      animationState: 'IDLE',
+      activeClip: 'PROCEDURAL_RIG',
+      attackClipWeight: 0,
+      walkClipWeight: 0,
+      ikInfluence: 1,
+    };
+  }
+
+  public getHandWorldPosition(out: THREE.Vector3): THREE.Vector3 {
+    if (this.customInstance?.boneMap.rightHand) {
+      return this.customInstance.boneMap.rightHand.getWorldPosition(out);
+    }
+    return this.wristGroup.getWorldPosition(out);
+  }
+
+  public getBladeTipWorldPosition(out: THREE.Vector3): THREE.Vector3 {
+    if (this.customInstance) {
+      return this.customInstance.swordTipMarker.getWorldPosition(out);
+    }
+    return this.swordTipMarker.getWorldPosition(out);
   }
 
   private orientSegment(group: THREE.Group, ax: number, ay: number, az: number, bx: number, by: number, bz: number): void {

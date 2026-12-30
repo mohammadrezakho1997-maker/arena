@@ -51,6 +51,8 @@ export class InputSampler {
   public readonly state: RawInputState = {
     moveX: 0,
     moveY: 0,
+    rawStickX: 0,
+    rawStickY: 0,
     stickX: 0,
     stickY: 0,
     stickMagnitude: 0,
@@ -343,6 +345,8 @@ export class InputSampler {
 
     this.state.moveX = moveX;
     this.state.moveY = moveY;
+    this.state.rawStickX = rawStickX;
+    this.state.rawStickY = rawStickY;
     this.state.stickX = sx;
     this.state.stickY = sy;
     this.state.stickMagnitude = mag;

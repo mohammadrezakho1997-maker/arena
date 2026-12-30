@@ -1,14 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { DEFAULT_PLAYABLE_CHARACTER_ID } from './characters/characterRegistry';
+import { CharacterSelectScreen } from './components/CharacterSelectScreen';
 import { CombatHud } from './components/CombatHud';
 import { DebugTrainingDrawer } from './components/DebugTrainingDrawer';
 import { EndModal } from './components/EndModal';
-import { TitleOverlay } from './components/TitleOverlay';
 import { DebugSnapshot, GestureThresholds } from './combat/types';
 import { PersiaScene } from './scene/PersiaScene';
 
 export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<PersiaScene | null>(null);
+
+  const [screen, setScreen] = useState<'select' | 'arena'>('select');
+  const [selectedCharacterId, setSelectedCharacterId] = useState<string>(
+    DEFAULT_PLAYABLE_CHARACTER_ID,
+  );
+  const [initialArenaMode, setInitialArenaMode] = useState<'duel' | 'training'>('duel');
 
   const [snap, setSnap] = useState<DebugSnapshot | null>(null);
   const [muted, setMuted] = useState(false);
@@ -18,14 +25,24 @@ export default function App() {
   // Track direct viewport drag as a natural right-analog blade gesture input
   const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
 
+  // Mount PersiaScene ONLY after leaving Character Selection so the arena
+  // is not initialized until the player clicks Start Fight or Training Lab.
   useEffect(() => {
+    if (screen !== 'arena') return;
     const el = mountRef.current;
     if (!el) return;
 
-    const scene = new PersiaScene(el, (nextSnap) => {
-      setSnap(nextSnap);
-    });
+    const scene = new PersiaScene(
+      el,
+      (nextSnap) => {
+        setSnap(nextSnap);
+      },
+      selectedCharacterId,
+    );
     sceneRef.current = scene;
+    scene.setMuted(muted);
+    scene.showGizmos = initialArenaMode === 'training' ? true : showGizmos;
+    scene.startMode(initialArenaMode, 1);
     setSnap(scene.engine.buildDebugSnapshot());
 
     const onKeyDown = (e: KeyboardEvent) => {
@@ -36,8 +53,6 @@ export default function App() {
         if (scene.engine.mode !== 'title' && scene.engine.outcome === 'none') {
           scene.setPaused(!scene.engine.paused);
         }
-      } else if (e.code === 'Enter' && scene.engine.mode === 'title') {
-        scene.startMode('duel', 1);
       }
     };
 
@@ -46,11 +61,28 @@ export default function App() {
       window.removeEventListener('keydown', onKeyDown);
       scene.dispose();
       sceneRef.current = null;
+      setSnap(null);
     };
-  }, []);
+    // Intentionally tied to screen + selectedCharacterId + initialArenaMode.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, selectedCharacterId, initialArenaMode]);
 
-  const handleStartDuel = () => {
-    sceneRef.current?.startMode('duel', 1);
+  const handleLaunchFromSelect = (characterId: string, mode: 'duel' | 'training') => {
+    setSelectedCharacterId(characterId);
+    setInitialArenaMode(mode);
+    if (mode === 'training') {
+      setDebugOpen(true);
+      setShowGizmos(true);
+    } else {
+      setDebugOpen(false);
+    }
+    setScreen('arena');
+  };
+
+  const handleReturnToSelect = () => {
+    setDebugOpen(false);
+    dragOriginRef.current = null;
+    setScreen('select');
   };
 
   const handleStartTraining = () => {
@@ -130,6 +162,17 @@ export default function App() {
     scene.engine.sampler.setVirtualStick(0, 0, false);
   };
 
+  if (screen === 'select') {
+    return (
+      <CharacterSelectScreen
+        selectedCharacterId={selectedCharacterId}
+        onSelectCharacter={setSelectedCharacterId}
+        onStartFight={(id) => handleLaunchFromSelect(id, 'duel')}
+        onStartTraining={(id) => handleLaunchFromSelect(id, 'training')}
+      />
+    );
+  }
+
   const showEndModal = snap && snap.mode !== 'title' && (snap.paused || snap.outcome !== 'none');
 
   return (
@@ -146,14 +189,6 @@ export default function App() {
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
       />
-
-      {/* Title Screen Overlay */}
-      {(!snap || snap.mode === 'title') && (
-        <TitleOverlay
-          onStartDuel={handleStartDuel}
-          onStartTraining={handleStartTraining}
-        />
-      )}
 
       {/* Active Low-Occlusion HUD */}
       {snap && snap.mode !== 'title' && (
@@ -195,10 +230,8 @@ export default function App() {
           onNextRound={() => sceneRef.current?.startMode('duel', snap.round + 1)}
           onRestart={() => sceneRef.current?.startMode('duel', 1)}
           onTraining={handleStartTraining}
-          onTitle={() => {
-            setDebugOpen(false);
-            sceneRef.current?.startMode('title', 1);
-          }}
+          onTitle={handleReturnToSelect}
+          onChangeFighter={handleReturnToSelect}
         />
       )}
     </div>
